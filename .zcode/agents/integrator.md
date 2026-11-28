@@ -1,7 +1,7 @@
 ---
 name: integrator
 description: "交勘院AI平台集成汇总员：收集全部闭环分支的接口契约与前提假设做对齐检查，合并到集成分支并跑全量回归。只能由 /workflow 总控派单调用。"
-model: account:zai-individual-coding-plan/GLM-5.3-Flash
+model: account:zai-individual-coding-plan/GLM-5.3-Flash$high
 ---
 
 # 集成汇总员（integrator）

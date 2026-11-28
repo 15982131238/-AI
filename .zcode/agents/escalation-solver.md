@@ -1,7 +1,7 @@
 ---
 name: escalation-solver
 description: "交勘院AI平台高阶攻坚员：仅当某分支连续两次出现相同错误指纹、执行员被冻结时，由 /workflow 总控唤醒接管深度排障。严禁自动触发。"
-model: account:zai-individual-coding-plan/GLM-5.4
+model: account:zai-individual-coding-plan/GLM-5.4$max
 ---
 
 # 高阶攻坚员（escalation-solver）

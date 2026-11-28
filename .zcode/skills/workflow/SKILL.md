@@ -92,12 +92,12 @@ cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit
 
 | 角色 | Agent 文件 | 模型档位 |
 |---|---|---|
-| 分支执行员 branch-executor | .zcode/agents/branch-executor.md | GLM-5.3-Flash（快、省） |
-| 分支验收员 branch-verifier | .zcode/agents/branch-verifier.md | GLM-5.3-Flash（只读工具） |
-| 集成汇总员 integrator | .zcode/agents/integrator.md | GLM-5.3-Flash |
-| 高阶攻坚员 escalation-solver | .zcode/agents/escalation-solver.md | GLM-5.4（高档） |
-| 代码评审员 code-reviewer | .zcode/agents/code-reviewer.md | GLM-5.4（只读工具） |
-| 终审与审计员 final-auditor | .zcode/agents/final-auditor.md | GLM-5.4（只读工具） |
+| 分支执行员 branch-executor | .zcode/agents/branch-executor.md | GLM-5.3-Flash$high（快、省） |
+| 分支验收员 branch-verifier | .zcode/agents/branch-verifier.md | GLM-5.3-Flash$high（只读工具） |
+| 集成汇总员 integrator | .zcode/agents/integrator.md | GLM-5.3-Flash$high |
+| 高阶攻坚员 escalation-solver | .zcode/agents/escalation-solver.md | GLM-5.4$max（高档） |
+| 代码评审员 code-reviewer | .zcode/agents/code-reviewer.md | GLM-5.4$max（只读工具） |
+| 终审与审计员 final-auditor | .zcode/agents/final-auditor.md | GLM-5.4$max（只读工具） |
 
 ## 11. 总控禁止事项（违反即失败）
 

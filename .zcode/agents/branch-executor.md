@@ -1,7 +1,7 @@
 ---
 name: branch-executor
 description: "交勘院AI平台分支执行员：在独立 Git Worktree 内完成派单模块的编码与自测，产出工作日记/前提假设清单/diff 快照。只能由 /workflow 总控派单调用，严禁自动触发。"
-model: account:zai-individual-coding-plan/GLM-5.3-Flash
+model: account:zai-individual-coding-plan/GLM-5.3-Flash$high
 ---
 
 # 分支执行员（branch-executor）

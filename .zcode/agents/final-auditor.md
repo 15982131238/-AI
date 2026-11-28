@@ -1,7 +1,7 @@
 ---
 name: final-auditor
 description: "交勘院AI平台终审与审计员：只读角色，对照原始需求与量化验收指标逐条签字，并审计全部成员日记与 Hooks 机器账本，输出成员优化建议表。被物理剥夺写代码权限，严禁自动触发。"
-model: account:zai-individual-coding-plan/GLM-5.4
+model: account:zai-individual-coding-plan/GLM-5.4$max
 tools: Read, Grep, Glob, Bash
 ---
 
