@@ -1,0 +1,14 @@
+{
+  "synthetic": true,
+  "notice": "Synthetic 测试数据 —— 本部门树全部节点、名称、ID 均为虚构合成，仅用于单测，不含任何真实部门名/真实人员/真实内网标识（CLAUDE.md 红线 7；gitleaks allowlist: tests/fixtures/synthetic_*）",
+  "departments": [
+    { "external_id": "SYN-DEPT-000", "name": "合成勘设总院（Synthetic）", "parent_external_id": null, "sort": 1 },
+    { "external_id": "SYN-DEPT-010", "name": "合成公路分院（Synthetic）", "parent_external_id": "SYN-DEPT-000", "sort": 1 },
+    { "external_id": "SYN-DEPT-020", "name": "合成桥隧分院（Synthetic）", "parent_external_id": "SYN-DEPT-000", "sort": 2 },
+    { "external_id": "SYN-DEPT-900", "name": "合成综合管理部（Synthetic）", "parent_external_id": "SYN-DEPT-000", "sort": 9 },
+    { "external_id": "SYN-DEPT-011", "name": "合成路线设计所（Synthetic）", "parent_external_id": "SYN-DEPT-010", "sort": 1 },
+    { "external_id": "SYN-DEPT-012", "name": "合成交通工程所（Synthetic）", "parent_external_id": "SYN-DEPT-010", "sort": 2 },
+    { "external_id": "SYN-DEPT-021", "name": "合成桥梁设计所（Synthetic）", "parent_external_id": "SYN-DEPT-020", "sort": 1 },
+    { "external_id": "SYN-DEPT-022", "name": "合成隧道设计所（Synthetic）", "parent_external_id": "SYN-DEPT-020", "sort": 2 }
+  ]
+}
