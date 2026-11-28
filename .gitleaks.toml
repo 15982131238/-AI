@@ -1,0 +1,43 @@
+# =============================================================================
+# Phase 0 安全门禁 —— gitleaks 自定义配置（批次 20261128-1230-phase0）
+# 依据：CLAUDE.md 第 2 节红线 7（仓库零密钥，tests/ 一律脱敏合成数据）
+#       CLAUDE.md 第 5 节（gitleaks v8.30.1，自定义规则 id jty-shudao-api-key）
+# 说明：
+#   1. useDefault = true：在 gitleaks 默认规则之上叠加下方 jty 自定义规则；
+#   2. 自定义规则只针对 shudao/jty/bisheng 命名空间的密钥赋值做强匹配，
+#      通用密钥形态由默认规则覆盖；
+#   3. 全局 allowlist 覆盖两类文件：纯占位符 .env.example 与脱敏合成
+#      测试数据 tests/fixtures/synthetic_*（含子目录）；
+#   4. 正则全部为 Go RE2 兼容语法（无环视/反向引用），已在 Python re
+#      与 tomllib 双重验证可编译（见 _branch_products/attempt-1_diary.md）。
+# =============================================================================
+
+[extend]
+useDefault = true
+
+# ---------------------------------------------------------------------------
+# 自定义规则：检测与蜀道云控(shudao)/智汇交通(jty)/BISHENG 基座相关的
+# api_key / jwt_secret / hmac_secret 硬编码赋值
+# 匹配形态：<含 shudao|jty|bisheng 的变量名><= 或 :><可选引号><8 位以上值>
+# 排除形态：环境变量引用 ${...}、os.environ / os.getenv 等动态取值
+#   （此类值以 $ 或 . 开头且断点不在 8 位字符集内，天然不命中）
+# ---------------------------------------------------------------------------
+[[rules]]
+id = "jty-shudao-api-key"
+description = "硬编码的 shudao/jty/bisheng 相关 api_key/jwt_secret/hmac_secret 赋值"
+regex = '''(?i)(shudao|jty|bisheng)[a-z0-9_.\-]*?(api[_-]?key|apikey|jwt[_-]?secret|hmac[_-]?secret)\s*[=:]\s*["']?[A-Za-z0-9_\-+/=]{8,}'''
+# keywords 仅做预过滤加速（gitleaks 对内容小写后匹配，必须全小写书写）
+keywords = ["shudao", "jty", "bisheng"]
+tags = ["jty", "shudao", "bisheng", "secret", "phase0"]
+
+# ---------------------------------------------------------------------------
+# 全局允许清单（红线 7 / 第 5 节）：
+#   - .env.example：纯占位符示例文件，允许出现在仓库
+#   - tests/fixtures/synthetic_*：脱敏合成测试数据（含其子目录）
+# ---------------------------------------------------------------------------
+[allowlist]
+description = "纯占位符示例文件与脱敏合成测试数据（CLAUDE.md 红线 7）"
+paths = [
+  '''(^|/)\.env\.example$''',
+  '''(^|/)tests/fixtures/synthetic_''',
+]

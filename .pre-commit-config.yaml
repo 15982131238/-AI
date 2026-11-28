@@ -1,0 +1,52 @@
+# =============================================================================
+# Phase 0 安全门禁 —— pre-commit 配置（批次 20261128-1230-phase0）
+# 依据：CLAUDE.md 第 2 节红线 7（仓库零密钥/大文件 ≤2048KB）
+#       CLAUDE.md 第 5 节 Git 与安全门禁（工具版本锁定）
+# 版本锁定：pre-commit v4.7.0 / pre-commit-hooks v4.4.0
+#           gitleaks v8.30.1（--redact 内置于官方 hook 入口，--config 指向
+#           仓库根 .gitleaks.toml：默认规则 + jty-shudao-api-key 自定义规则）
+#           bandit 1.7.4（local hook 锁定版本，扫描目标 jty-extensions + scripts）
+# 说明：本文件只做提交前静态门禁；gitleaks 全历史 0 检出扫描由
+#       .github/workflows/ci-security.yml 在 CI 中执行（fetch-depth: 0）。
+# =============================================================================
+
+# CLAUDE.md 第 5 节：门禁工具 pre-commit 版本锁定 v4.7.0
+minimum_pre_commit_version: "4.7.0"
+
+repos:
+  # ---- 官方基础钩子：大文件上限 / YAML / TOML 语法校验 ----
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.4.0
+    hooks:
+      # 红线 7：单文件 ≤2048KB（2MB）
+      - id: check-added-large-files
+        args: ["--maxkb=2048"]
+      # 校验 YAML 语法（含 .pre-commit-config.yaml 与 .github/workflows/*.yml）
+      - id: check-yaml
+      # 校验 TOML 语法（含 .gitleaks.toml）
+      - id: check-toml
+
+  # ---- 密钥扫描：gitleaks v8.30.1（自定义规则见仓库根 .gitleaks.toml）----
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        # 官方 hook 入口：gitleaks git --pre-commit --redact --staged --verbose
+        # 此处仅追加 --config 显式指向自定义规则文件（避免依赖自动探测）
+        args: ["--config", ".gitleaks.toml"]
+
+  # ---- Python 静态安全扫描：bandit 1.7.4 ----
+  # 采用 local hook：用 additional_dependencies 锁定 bandit==1.7.4，
+  # 不依赖开发者本机全局安装的 bandit 版本；pass_filenames=false 使其
+  # 始终整目录扫描（与 CI ci-security.yml 的扫描目标完全一致）。
+  - repo: local
+    hooks:
+      - id: bandit-jty-security
+        name: bandit 1.7.4 扫描 jty-extensions 与 scripts（-ll 仅中高危）
+        entry: bandit -ll -r jty-extensions scripts
+        language: python
+        # bandit 1.7.4 运行时 import pbr.version（bandit/__init__.py），而其依赖
+        # stevedore>=4 已不再携带 pbr：干净环境不补装 pbr 会 ModuleNotFoundError
+        # （已在本地干净 venv 实测复现并验证补装后恢复）
+        additional_dependencies: ["bandit==1.7.4", "pbr"]
+        pass_filenames: false
