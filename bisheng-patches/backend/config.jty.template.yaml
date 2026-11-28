@@ -1,0 +1,52 @@
+# ============================================================================
+# config.jty.template.yaml —— 交勘院智汇交通 AI 平台 BISHENG v3.0.2 配置覆写模板
+# （Phase 1A / 批次 20261128-2322 / 分支 branch-1a-theme）
+#
+# 用途：以本模板的关键键覆写部署侧 config.yaml（上游参考形态：
+#       docker/bisheng/config/config.yaml @ v3.0.2，commit 81071da）。
+#
+# ⚠️ 硬约束（勘察自 src/backend/bisheng/common/services/config_service.py）：
+#   1. load_settings_from_yaml 对「Settings.model_fields 之外的任何顶层键」
+#      直接 raise KeyError 拒启 —— 本模板只允许出现上游 Settings 已声明的键。
+#   2. `!env ${VAR}` 语法由 config_service.env_var_constructor 提供：
+#      环境变量缺失时 raise ValueError 拒启（Fail-Closed，符合宪法红线 7）。
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# 1. 单租户（宪法红线 5）：multi_tenant.enabled=false
+#    上游模型：src/backend/bisheng/core/config/multi_tenant.py
+#    class MultiTenantConf.enabled（bool，默认已是 False，此处显式落盘防漂移）
+# ---------------------------------------------------------------------------
+multi_tenant:
+  enabled: false
+
+# ---------------------------------------------------------------------------
+# 2. JWT 签名密钥（宪法红线 7 / CVE-2026-130840 防护）：
+#    jwt_secret: !env ${BISHENG_JWT_SECRET}
+#
+#    上游模型：src/backend/bisheng/core/config/settings.py L995
+#      jwt_secret: str = ""
+#    注入说明（部署侧执行，本模板保持注释形态避免无密钥环境拒启）：
+#      a) 在 deploy/.env 中设置 BISHENG_JWT_SECRET 为 ≥64 位高熵随机串
+#         （生成示例：python -c "import secrets;print(secrets.token_urlsafe(48))"）；
+#      b) 取消下行注释后，!env 在变量缺失时直接 ValueError 拒启 —— 这是有意
+#         的 Fail-Closed 设计：无密钥不允许上线；
+#      c) 历史版本硬编码默认值在 v3.0.2 已作废（未配置时上游自动生成随机密钥
+#         写入系统配置表 config.jwt_secret，api/worker 共用）。
+# ---------------------------------------------------------------------------
+# jwt_secret: !env ${BISHENG_JWT_SECRET}
+
+# ---------------------------------------------------------------------------
+# 3. Web 端禁内置技能播种熔断开关（宪法红线 3，三层封堵之第③层）：
+#    JTY_DISABLE_WEB_BUILTIN_SKILLS=true
+#
+#    ⚠️ 这是【环境变量】而非 config.yaml 键 —— Settings.model_fields 无此键，
+#    写进 YAML 顶层会 KeyError 拒启。注入链路（三方一致，变量名零偏差）：
+#      a) deploy/docker-compose.jty.yml L232/L280/L337：
+#         JTY_DISABLE_WEB_BUILTIN_SKILLS: ${JTY_DISABLE_WEB_BUILTIN_SKILLS:-true}
+#      b) deploy/.env.example L21：JTY_DISABLE_WEB_BUILTIN_SKILLS=true
+#      c) bisheng-patches/backend/disable_web_skills.patch：main.py lifespan
+#         挂载点 os.getenv("JTY_DISABLE_WEB_BUILTIN_SKILLS", "true") 内联熔断，
+#         逻辑同款模块见 bisheng-patches/backend/jty_skill_bootstrap.py。
+#    默认即 true（禁播种）；仅当显式设为 false 时恢复上游默认播种行为。
+# ---------------------------------------------------------------------------

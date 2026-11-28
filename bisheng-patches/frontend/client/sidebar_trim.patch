@@ -1,0 +1,112 @@
+diff --git a/src/frontend/client/src/layouts/WorkbenchSidebar/useSidebarEntries.tsx b/src/frontend/client/src/layouts/WorkbenchSidebar/useSidebarEntries.tsx
+index 1301d79..1f9e08c 100644
+--- a/src/frontend/client/src/layouts/WorkbenchSidebar/useSidebarEntries.tsx
++++ b/src/frontend/client/src/layouts/WorkbenchSidebar/useSidebarEntries.tsx
+@@ -17,8 +17,9 @@ export interface SidebarEntry {
+   active: boolean;
+ }
+ 
+-/** Default row order of the module area; 首页 is the 新建对话 row above it. */
+-const MODULE_ORDER: Exclude<WorkbenchNavSection, 'home'>[] = ['knowledge', 'channel', 'apps'];
++/** Default row order of the module area; 首页 is the 新建对话 row above it.
++ *  JTY: 移除 channel —— 资讯订阅/频道入口按 ui-spec §5 物理裁剪（ui-spec 色板兜底见 jty-theme.css）。 */
++const MODULE_ORDER: Exclude<WorkbenchNavSection, 'home'>[] = ['knowledge', 'apps'];
+ 
+ /** The nav shows at most this many rows — 新建对话 counts as one; the rest go under 更多. */
+ const MAX_VISIBLE_ROWS = 4;
+@@ -46,16 +47,8 @@ export function useSidebarEntries(): SidebarEntry[] {
+     const link = links.find((item) => item.section === section);
+     return link ? [{ id: section, to: link.to, icon: link.icon, label: link.label, active: link.isActive }] : [];
+   });
+-  const home = links.find((link) => link.section === 'home');
+-  if (home && !home.to.startsWith('/menu-unavailable')) {
+-    entries.push({
+-      id: 'capabilities',
+-      to: '/capabilities',
+-      icon: <Outlined.Newspaper />,
+-      label: localize('com_capability_center.title'),
+-      active: pathname.startsWith('/capabilities'),
+-    });
+-  }
++  // JTY: 移除 capabilities(技能中心/我的技能) 侧栏入口 —— 个人技能上传面按红线 3 物理裁剪，
++  // 企业技能仅桌面端沙箱执行；技能查看/下载改由资源中心只读页承担（Phase 1A 后续批次）。
+   if (hasSquare) {
+     entries.push({
+       id: 'square',
+diff --git a/src/frontend/client/src/layouts/useWorkbenchNavLinks.tsx b/src/frontend/client/src/layouts/useWorkbenchNavLinks.tsx
+index ca05bf9..b1565e8 100644
+--- a/src/frontend/client/src/layouts/useWorkbenchNavLinks.tsx
++++ b/src/frontend/client/src/layouts/useWorkbenchNavLinks.tsx
+@@ -2,8 +2,7 @@ import { Filled, Outlined } from 'bisheng-icons';
+ import type { ReactNode } from 'react';
+ import { useMemo } from 'react';
+ import { matchPath, useLocation } from 'react-router-dom';
+-import { skillCenterPath } from '~/components/Skills/types';
+-import { useAuthContext, useLocalize, usePrefersMobileLayout, useWorkbenchMenuNames } from '~/hooks';
++import { useAuthContext, usePrefersMobileLayout, useWorkbenchMenuNames } from '~/hooks';
+ import { canOpenWorkbench, canShowPlatformAdminEntry } from '~/utils/platformAccess';
+ import { appsSectionLinkTarget, lastSectionPaths } from './appModuleNavPaths';
+ 
+@@ -39,8 +38,6 @@ export function useWorkbenchNavLinks(): { links: WorkbenchNavLink[]; showAdminEn
+   const { pathname, search } = useLocation();
+   const { user } = useAuthContext();
+   const menuNames = useWorkbenchMenuNames();
+-  const localize = useLocalize();
+-  const skillCenterLabel = localize('com_skill_center_title');
+   const isMobile = usePrefersMobileLayout();
+   const workbenchUser = user as (typeof user & WorkbenchUser) | undefined;
+ 
+@@ -86,6 +83,9 @@ export function useWorkbenchNavLinks(): { links: WorkbenchNavLink[]; showAdminEn
+     const target = (id: string, to: string) =>
+       hasPlugin(id) || !menuApprovalMode ? to : `/menu-unavailable?plugin=${id}`;
+ 
++    // JTY: 按宪法红线 3 / ui-spec §5 裁剪 —— 移除 channel(资讯订阅) 与 skills(技能中心/
++    // 我的技能上传) 两个 section：桌面侧栏与移动端 rail 共享本列表，入口 DOM 物理不存在。
++    // 频道/订阅接口层由 Nginx 403(40301) 封堵，CSS 兜底见 jty-theme.css。
+     const all: WorkbenchNavLink[] = [
+       {
+         section: 'home',
+@@ -109,18 +109,6 @@ export function useWorkbenchNavLinks(): { links: WorkbenchNavLink[]; showAdminEn
+         isActive: pathname.startsWith('/knowledge') || menuUnavailablePlugin === 'knowledge_space',
+         closeDrawerOnNavigate: true,
+       },
+-      {
+-        section: 'channel',
+-        plugin: 'subscription',
+-        // Desktop opens the module home, like 知识空间; mobile has no channel home and
+-        // keeps restoring the last-visited channel.
+-        to: target('subscription', isMobile ? lastSectionPaths.channel || '/channel' : '/channel'),
+-        icon: <Outlined.Rss />,
+-        activeIcon: <Filled.Rss />,
+-        label: menuNames.channel,
+-        isActive: pathname.startsWith('/channel') || menuUnavailablePlugin === 'subscription',
+-        closeDrawerOnNavigate: true,
+-      },
+       {
+         section: 'apps',
+         plugin: 'apps',
+@@ -134,23 +122,11 @@ export function useWorkbenchNavLinks(): { links: WorkbenchNavLink[]; showAdminEn
+           menuUnavailablePlugin === 'apps',
+         closeDrawerOnNavigate: true,
+       },
+-      {
+-        // 技能 has no menu key of its own yet: it rides on 首页's grant, behind the
+-        // deployment's preview switch.
+-        section: 'skills',
+-        plugin: 'home',
+-        to: target('home', skillCenterPath),
+-        icon: <Outlined.Newspaper />,
+-        activeIcon: <Outlined.Newspaper />,
+-        label: skillCenterLabel,
+-        isActive: pathname.startsWith(skillCenterPath),
+-        closeDrawerOnNavigate: true,
+-      },
+     ];
+     return all.filter((link) => canShow(link.plugin));
+     // Menu names are read field-by-field: the hook returns a fresh object each render.
+   }, [canOpenWorkbenchEntry, pathname, menuUnavailablePlugin, isMobile, menuApprovalMode, pluginsKey,
+-    menuNames.home, menuNames.knowledge, menuNames.channel, menuNames.apps, skillCenterLabel]);
++    menuNames.home, menuNames.knowledge, menuNames.apps]);
+ 
+   return { links, showAdminEntry };
+ }
