@@ -1,0 +1,73 @@
+{
+  "hooks": {
+    "enabled": true,
+    "timeoutMs": 10000,
+    "events": {
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "type": "process",
+              "command": "python",
+              "args": ["${ZCODE_PROJECT_DIR}/.zcode/hooks/audit_logger.py", "--event", "SessionStart"],
+              "timeoutMs": 10000,
+              "statusMessage": "JTY 审计账本记录会话启动"
+            }
+          ]
+        }
+      ],
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "type": "process",
+              "command": "python",
+              "args": ["${ZCODE_PROJECT_DIR}/.zcode/hooks/audit_logger.py", "--event", "PreToolUse"],
+              "timeoutMs": 10000,
+              "statusMessage": "JTY 审计账本记录工具调用前"
+            }
+          ]
+        }
+      ],
+      "PostToolUse": [
+        {
+          "hooks": [
+            {
+              "type": "process",
+              "command": "python",
+              "args": ["${ZCODE_PROJECT_DIR}/.zcode/hooks/audit_logger.py", "--event", "PostToolUse"],
+              "timeoutMs": 10000,
+              "statusMessage": "JTY 审计账本记录工具调用后"
+            }
+          ]
+        }
+      ],
+      "PostToolUseFailure": [
+        {
+          "hooks": [
+            {
+              "type": "process",
+              "command": "python",
+              "args": ["${ZCODE_PROJECT_DIR}/.zcode/hooks/audit_logger.py", "--event", "PostToolUseFailure"],
+              "timeoutMs": 10000,
+              "statusMessage": "JTY 审计账本记录工具失败"
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "type": "process",
+              "command": "python",
+              "args": ["${ZCODE_PROJECT_DIR}/.zcode/hooks/audit_logger.py", "--event", "Stop"],
+              "timeoutMs": 10000,
+              "statusMessage": "JTY 审计账本记录会话结束"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

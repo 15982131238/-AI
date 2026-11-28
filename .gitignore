@@ -1,0 +1,53 @@
+# ============ 交勘院智汇AI平台 · 仓库排除规则 ============
+# 规则来源：CLAUDE.md 架构红线第 7 条 + docs/多智能体工厂配置方案.md
+
+# ---- 多智能体运行痕迹（日记/审计账本只留本地，严禁入库）----
+.workflow/
+# 分支成员在 Worktree 内的临时产物目录（由总控归档到 .workflow/ 后即弃）
+_branch_products/
+
+# ---- 环境变量与密钥（一切真实配置只存在于本地 .env）----
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+!.env.example
+
+# ---- 上游 BISHENG 基座源码（本地 clone，通过补丁目录对接，不入库）----
+bisheng/
+
+# ---- 真实工程资料与备份（永不提交 GitHub）----
+data/
+backups/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---- Node / 前端 ----
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# ---- 日志与临时文件 ----
+*.log
+logs/
+tmp/
+temp/
+.DS_Store
+Thumbs.db
+
+# ---- IDE ----
+.idea/
+.vscode/
