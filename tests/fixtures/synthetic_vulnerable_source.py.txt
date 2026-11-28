@@ -1,0 +1,15 @@
+# 合成易受攻击样例（Synthetic / 非真实代码 / 非真实密钥）
+# 供 tests/test_phase0_audit.py 读取后写入 pytest 临时目录执行审计扫描；
+# 本文件位于 tests/fixtures/synthetic_*，属 gitleaks allowlist 覆盖范围（CLAUDE.md 第 5 节）。
+"""合成易受攻击样例（非真实代码）"""
+from functools import lru_cache
+
+
+class Settings:
+    # CVE-2026-130840 易受攻击形态：硬编码默认 jwt_secret（合成值，非真实密钥）
+    jwt_secret: str = "SyntheticUltraLongSampleKey0123456789abcdefghij"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
