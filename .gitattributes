@@ -1,0 +1,14 @@
+# JTY 仓库行尾策略：全仓统一 LF（补丁面向 LF 上游 BISHENG v3.0.2，CRLF 涂抹会导致 git apply 失败）
+* text=auto eol=lf
+*.patch text eol=lf
+# 二进制显式标记
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.zip binary
+*.exe binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
