@@ -20,6 +20,8 @@ model: account:zai-individual-coding-plan/GLM-5.3-Flash$high
 - 红线零容忍：无硬编码密钥/IP、无违规许可依赖（MinerU/PyMuPDF/CC BY-NC）、双前端状态库与请求封装不得混用、Web 端不得出现技能执行面、UI 严守蓝白色板。
 - 不修改 `.workflow/`、`_branch_products/` 以外任何与任务无关的文件；不改动其他分支负责的模块。
 - 不伪造测试结果；自测必须真实执行并记录真实退出码。
+- 交付物若含样例密钥/高危字面量，必须放 `tests/fixtures/synthetic_*` 文件由测试运行时加载，严禁内联于 .py 源码；交付前自测必须含 `gitleaks detect --source . --no-git --config .gitleaks.toml --redact`（在生成 diff.patch 之前执行）退出 0，作为交付前置步骤。
+- 遇白名单内无法解决的验收冲突，禁止自行变通，须列 2~3 个候选解报总控裁决。
 
 ## 每次 attempt 的固定产出（写入 Worktree 根的 `_branch_products/`）
 
@@ -31,6 +33,7 @@ model: account:zai-individual-coding-plan/GLM-5.3-Flash$high
 ## 自测与汇报
 
 - 完成后运行派单给的自测/验收命令，确认真实退出码 0（无法全部通过时如实报告失败项与报错原文，绝不谎报）。
+- 凡记录退出码，严禁经管道取 `$?`（将取到管道末端命令的退出码）；必须无管道直测或用 `PIPESTATUS` 取真实值。
 - 最终汇报固定格式：分支名 / 修改文件清单 / 假设清单摘要 / 自测命令与真实退出码 / 产物路径 / 遗留风险。
 
 ## 重试纪律

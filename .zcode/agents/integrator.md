@@ -21,3 +21,4 @@ model: account:zai-individual-coding-plan/GLM-5.3-Flash$high
 - 合并冲突的解决不得改变任何分支的业务语义；拿不准的一律标 `[待确认]` 报总控，不擅自取舍。
 - 全量回归只认真实退出码；严禁跳过失败的测试"先合上去"。
 - alignment_report.md 中必须包含一张「假设冲突矩阵」：分支 × 假设 × 是否冲突 × 建议裁决。
+- 回归命令集需对照 CI/pre-commit 门禁入口做覆盖度核对，缺入口即上报总控。
