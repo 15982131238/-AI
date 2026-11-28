@@ -1,0 +1,67 @@
+# =============================================================================
+# Phase 0 安全门禁 —— GitHub Actions CI（批次 20261128-1230-phase0）
+# 依据：CLAUDE.md 第 2 节红线 7（仓库零密钥，gitleaks 全历史 0 检出）
+#       CLAUDE.md 第 5 节 Git 与安全门禁（CI ci-security.yml 要求）
+#   - actions/checkout@v4 + fetch-depth: 0（gitleaks 全历史扫描前提）
+#   - gitleaks/gitleaks-action@v2 + GITHUB_TOKEN（自动加载仓库根 .gitleaks.toml）
+#   - actions/setup-python Python 3.11 + bandit==1.7.4 + pytest
+#   - bandit -ll -r jty-extensions scripts（与 .pre-commit-config.yaml 一致）
+#   - pytest tests/ -q（契约：并行分支 C 提供 tests/test_phase0_audit.py，
+#     合流后此步骤才有真实用例；本分支独立存在时 pytest 退出码 5=无用例）
+# =============================================================================
+
+name: ci-security
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  security-gate:
+    name: 安全门禁（gitleaks + bandit + pytest）
+    runs-on: ubuntu-latest
+    steps:
+      # 1. 全量检出：gitleaks 需要完整历史做 0 检出扫描（CLAUDE.md 第 5 节）
+      - name: 检出仓库（全历史 fetch-depth=0）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 2. gitleaks 全历史密钥扫描（红线 7：仓库零密钥）
+      #    gitleaks-action@v2 自动加载仓库根 .gitleaks.toml
+      #    （默认规则 + jty-shudao-api-key 自定义规则 + allowlist）
+      - name: Gitleaks 全历史密钥扫描
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 公开仓库无需 GITLEAKS_LICENSE；关闭向外部面板上传扫描结果
+          GITLEAKS_ENABLE_UPLOAD: false
+
+      # 3. Python 3.11 环境（CLAUDE.md 第 5 节锁定的 CI Python 版本）
+      - name: 安装 Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # 4. 安装门禁工具（bandit 版本锁定 1.7.4，与 pre-commit 一致）
+      #    注意：bandit 1.7.4 运行时 import pbr.version，而其依赖 stevedore>=4
+      #    已不再携带 pbr，干净环境不显式装 pbr 会 ModuleNotFoundError
+      #    （已在本地干净 venv 实测复现并验证补装后恢复）
+      - name: 安装 bandit 与 pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install bandit==1.7.4 pbr pytest
+
+      # 5. bandit 静态安全扫描：-ll 仅报告中高危；目标 jty-extensions 与 scripts
+      #    与 .pre-commit-config.yaml 中 bandit local hook 的扫描目标完全一致
+      - name: Bandit 静态安全扫描（jty-extensions + scripts）
+        run: bandit -ll -r jty-extensions scripts
+
+      # 6. pytest 回归测试（契约：并行分支 C 的 tests/test_phase0_audit.py）
+      #    本分支独立存在时 tests/ 仅有 .gitkeep，pytest 退出码 5（无用例），
+      #    属预期中间态；多分支合流后退出码归 0
+      - name: pytest 回归测试
+        run: pytest tests/ -q
