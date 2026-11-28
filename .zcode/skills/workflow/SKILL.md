@@ -108,4 +108,5 @@ cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit
 - 严禁让两个分支的文件边界重叠。
 - 严禁跳过 Worktree 直接在主仓工作区开发。
 - 严禁在同一分支重试超过 3 次或无视相同错误指纹继续烧 Token。
-- 严禁替用户执行 `git push`（推送永远由用户亲自完成）。
+- 严禁经管道捕获任何验收/门禁/长任务的退出码（`bash 脚本 | grep | tail` 与 `cmd | tail; echo $?` 都会取到管道末端的退出码）；必须无管道直测，或落盘日志后读取，或用 PIPESTATUS。
+- 会话开工自检 Hooks 账本：确认 `.workflow/runs/<批次>/00_hooks_audit.jsonl` 在本会话真实落盘；缺位即按 [环境问题] 处置（诊断 hooks 配置），并在 00_plan 记录机器账本可信度口径（对照 Phase 0/1A 先例：日记+验收日志交叉核对从严标注）。
