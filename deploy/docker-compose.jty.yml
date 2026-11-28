@@ -1,0 +1,338 @@
+# ============================================================================
+# 交勘院智汇交通 AI 平台 —— Phase 0 安全基座 Docker 编排（JTY 定制层）
+# ----------------------------------------------------------------------------
+# 基座锁定：BISHENG v3.0.2 稳定版（上游 tag commit 81071da；红线 1：禁 beta、禁 v3.1.x）
+# 镜像 tag 与健康检查逐项对齐官方 v3.0.2 的 docker/docker-compose.yml 与 docker/.env.example
+#
+# 使用前提（部署机）：
+#   1. cp deploy/.env.example deploy/.env，按注释替换全部占位符（红线 7：deploy/.env 不入库）
+#   2. 主仓根目录需存在官方 v3.0.2 源码 clone（backend/worker/frontend 挂载的
+#      config.yaml、entrypoint.sh、nginx 配置取自该目录）：
+#      git clone -b v3.0.2 --depth 1 https://github.com/dataelement/bisheng.git bisheng
+#   3. 启动：docker compose -f deploy/docker-compose.jty.yml up -d
+#      jty-extensions 默认不启动，后续批次自建镜像后加 --profile jty-extensions 启用
+#
+# 三 CVE 防护落点（Phase 0 要求 100% 阻断）：
+#   CVE-2026-130840（硬编码 JWT 密钥）→ v3.0.2 已废除代码内默认密钥（官方 config.yaml
+#     注释明确"历史版本代码里自带的默认值已作废"，未配置时首启自动生成入库）；
+#     本编排叠加 BISHENG_JWT_SECRET 64 位高熵注入（config.yaml 以 jwt_secret: !env 引用）。
+#   CVE-2026-135211（workflow 未鉴权 RCE）→ 后端注入 JTY_DISABLE_WEB_BUILTIN_SKILLS=true
+#     （禁 Web 端内置技能播种）；Nginx 403(40301) 拦截层由 nginx/jty-ai.conf 批次落地。
+#   CVE-2026-111363（file_bbox IDOR）→ bisheng-patches/ 补丁批次落地，Phase 0 记账跟踪。
+# ============================================================================
+
+name: jty-ai
+
+networks:
+  default:
+    name: ${JTY_NETWORK_NAME:-jty-network}
+    driver: bridge
+
+volumes:
+  mysql_data:
+  redis_data:
+  minio_data:
+  es_data:
+  etcd_data:
+  milvus_data:
+  bisheng_data:
+
+services:
+
+  # ── 1/6 MySQL 8.0（bisheng 主库 + openfga 库）─────────────────────────────
+  # 镜像/健康检查与官方 v3.0.2 一致；官方经健康检查顺带补建 openfga 库，此处保留。
+  mysql:
+    image: ${MYSQL_IMAGE:-cr.dataelem.com/mysql:8.0}
+    container_name: jty-mysql
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?请在 deploy/.env 设置 MYSQL_ROOT_PASSWORD}"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-bisheng}
+      TZ: Asia/Shanghai
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -u root -p$$MYSQL_ROOT_PASSWORD -e 'CREATE DATABASE IF NOT EXISTS openfga;'"]
+      start_period: 30s
+      interval: 20s
+      timeout: 10s
+      retries: 4
+    restart: unless-stopped
+
+  # ── 2/6 Redis 7.0.4（缓存 / Celery broker / SSE）──────────────────────────
+  # 官方 v3.0.2 默认无 requirepass（config.yaml 的 Redis DSN 若带密码须按官方
+  # 加密逻辑生成，Phase 1A 联动启用）；Phase 0 与官方默认对齐，AOF 持久化加强。
+  redis:
+    image: ${REDIS_IMAGE:-cr.dataelem.com/redis:7.0.4}
+    container_name: jty-redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    environment:
+      TZ: Asia/Shanghai
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", 'redis-cli ping|grep -e "PONG\|NOAUTH"']
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  # ── 3/6 MinIO（对象存储：文档 / 知识库文件 / Milvus 段存储）───────────────
+  # 镜像与官方一致；控制台 9001 不对宿主机发布（与官方注释一致的收敛面）。
+  minio:
+    image: ${MINIO_IMAGE:-cr.dataelem.com/minio/minio:RELEASE.2023-03-20T20-16-18Z}
+    container_name: jty-minio
+    ports:
+      - "${MINIO_API_PORT:-9100}:9000"
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:?请在 deploy/.env 设置 MINIO_ROOT_USER}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:?请在 deploy/.env 设置 MINIO_ROOT_PASSWORD}"
+      TZ: Asia/Shanghai
+    command: minio server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    restart: unless-stopped
+
+  # ── 4/6 Elasticsearch 8.12.0（bitnami，向量检索与全文召回）────────────────
+  # 官方 compose 未定义健康检查；此处按 bitnami 官方 Helm 图表同款 curl 探针补齐。
+  elasticsearch:
+    image: ${ES_IMAGE:-cr.dataelem.com/bitnami/elasticsearch:8.12.0}
+    container_name: jty-elasticsearch
+    user: root
+    ports:
+      - "${ES_HTTP_PORT:-9200}:9200"
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - es_data:/bitnami/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?local=true' || exit 1"]
+      start_period: 60s
+      interval: 30s
+      timeout: 15s
+      retries: 5
+    restart: unless-stopped
+
+  # ── 5/6 Milvus v2.5.10 standalone（etcd 元数据 + minio 段存储）────────────
+  etcd:
+    image: ${MILVUS_ETCD_IMAGE:-cr.dataelem.com/quay.io/coreos/etcd:v3.5.5}
+    container_name: jty-milvus-etcd
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+      TZ: Asia/Shanghai
+    volumes:
+      - etcd_data:/etcd
+    command: etcd -advertise-client-urls=http://127.0.0.1:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    restart: unless-stopped
+
+  milvus:
+    image: ${MILVUS_IMAGE:-cr.dataelem.com/milvusdb/milvus:v2.5.10}
+    container_name: jty-milvus
+    command: ["milvus", "run", "standalone"]
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      # Milvus 段存储与 bisheng 共用同一 MinIO 凭据（官方约定）。
+      MINIO_ACCESS_KEY_ID: "${MINIO_ROOT_USER:?请在 deploy/.env 设置 MINIO_ROOT_USER}"
+      MINIO_SECRET_ACCESS_KEY: "${MINIO_ROOT_PASSWORD:?请在 deploy/.env 设置 MINIO_ROOT_PASSWORD}"
+      TZ: Asia/Shanghai
+    volumes:
+      - milvus_data:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      start_period: 90s
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    ports:
+      - "${MILVUS_GRPC_PORT:-19530}:19530"
+      - "${MILVUS_METRICS_PORT:-9091}:9091"
+    depends_on:
+      - etcd
+      - minio
+    restart: unless-stopped
+
+  # ── 6/6 OpenFGA v1.15.2-dm（bisheng v3 权限模型）──────────────────────────
+  openfga-migrate:
+    image: ${OPENFGA_IMAGE:-cr.dataelem.com/dataelement/openfga:v1.15.2-dm}
+    container_name: jty-openfga-migrate
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: mysql
+      OPENFGA_DATASTORE_URI: "root:${MYSQL_ROOT_PASSWORD:?请在 deploy/.env 设置 MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/openfga?parseTime=true"
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  openfga:
+    image: ${OPENFGA_IMAGE:-cr.dataelem.com/dataelement/openfga:v1.15.2-dm}
+    container_name: jty-openfga
+    command: run
+    environment:
+      OPENFGA_DATASTORE_METRICS_ENABLED: "true"
+      OPENFGA_DATASTORE_ENGINE: mysql
+      OPENFGA_DATASTORE_URI: "root:${MYSQL_ROOT_PASSWORD:?请在 deploy/.env 设置 MYSQL_ROOT_PASSWORD}@tcp(mysql:3306)/openfga?parseTime=true"
+      OPENFGA_LOG_FORMAT: json
+      # 安全基座收敛：官方默认开启 Playground（8081 可视化编辑授权模型），
+      # 企业内网单租户形态无需该面，强制关闭；8081 亦不对宿主机发布。
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_CHECK_QUERY_CACHE_ENABLED: "true"
+      OPENFGA_CHECK_QUERY_CACHE_TTL: 30s
+      OPENFGA_CHECK_ITERATOR_CACHE_ENABLED: "true"
+      OPENFGA_CHECK_ITERATOR_CACHE_TTL: 30s
+      OPENFGA_CHECK_ITERATOR_CACHE_MAX_RESULTS: 10000
+      OPENFGA_CACHE_CONTROLLER_ENABLED: "true"
+      OPENFGA_CACHE_CONTROLLER_TTL: 10s
+      OPENFGA_DATASTORE_MAX_OPEN_CONNS: 80
+      OPENFGA_DATASTORE_MAX_IDLE_CONNS: 40
+      OPENFGA_RESOLVE_NODE_LIMIT: ${OPENFGA_RESOLVE_NODE_LIMIT:-25}
+      OPENFGA_LIST_OBJECTS_MAX_RESULTS: 1000
+    ports:
+      - "${OPENFGA_HTTP_PORT:-8080}:8080"
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+    # 不在 compose 里写 HEALTHCHECK：openfga 官方镜像为 distroless，无 /bin/sh、无
+    # wget/curl，CMD-SHELL 会永久 unhealthy。未定义时 Compose 将 service_healthy
+    # 视为已启动即可（与官方一致）。bisheng config.yaml 走 http://openfga:8080。
+    restart: unless-stopped
+
+  # ── BISHENG v3.0.2 后端 api（端口契约 7860）───────────────────────────────
+  bisheng-backend:
+    image: ${BISHENG_BACKEND_IMAGE:-cr.dataelem.com/dataelement/bisheng-backend:v3.0.2}
+    container_name: jty-bisheng-backend
+    ports:
+      - "7860:7860"
+    environment:
+      TZ: Asia/Shanghai
+      BISHENG_PRO: "false"
+      # ── JTY 安全红线注入 ──
+      # JWT 密钥：红线 7 要求生产 64 位高熵注入（config.yaml 用 jwt_secret: !env 引用）。
+      BISHENG_JWT_SECRET: "${BISHENG_JWT_SECRET:?请在 deploy/.env 注入 64 位高熵 BISHENG_JWT_SECRET}"
+      BISHENG_JWT_ALG: ${BISHENG_JWT_ALG:-HS256}
+      # 红线 3 第 ③ 层：禁 Web 端内置技能播种（CVE-2026-135211 防护面收窄）。
+      JTY_DISABLE_WEB_BUILTIN_SKILLS: ${JTY_DISABLE_WEB_BUILTIN_SKILLS:-true}
+      # ── 中间件连接（与官方 v3.0.2 compose 的 BS_* 覆盖一致）──
+      BS_MILVUS_CONNECTION_ARGS: '{"host":"milvus","port":"19530","user":"","password":"","secure":false}'
+      BS_MILVUS_IS_PARTITION: 'true'
+      BS_MILVUS_PARTITION_SUFFIX: '1'
+      BS_ELASTICSEARCH_URL: 'http://elasticsearch:9200'
+      BS_ELASTICSEARCH_SSL_VERIFY: "{}"
+      BS_MINIO_SCHEMA: 'false'
+      BS_MINIO_CERT_CHECK: 'false'
+      BS_MINIO_ENDPOINT: 'minio:9000'
+      BS_MINIO_SHAREPOINT: 'minio:9000'
+      BS_MINIO_ACCESS_KEY: "${MINIO_ROOT_USER:?请在 deploy/.env 设置 MINIO_ROOT_USER}"
+      BS_MINIO_SECRET_KEY: "${MINIO_ROOT_PASSWORD:?请在 deploy/.env 设置 MINIO_ROOT_PASSWORD}"
+    volumes:
+      - ${BISHENG_DOCKER_DIR:-../bisheng/docker}/bisheng/config/config.yaml:/app/bisheng/config.yaml:ro
+      - ${BISHENG_DOCKER_DIR:-../bisheng/docker}/bisheng/entrypoint.sh:/app/entrypoint.sh:ro
+      - bisheng_data:/app/data
+    security_opt:
+      - seccomp:unconfined
+    command: sh entrypoint.sh api
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:7860/health"]
+      start_period: 30s
+      interval: 90s
+      timeout: 30s
+      retries: 3
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      # openfga 官方镜像无 HEALTHCHECK，Compose 无法用 service_healthy
+      openfga:
+        condition: service_started
+    restart: unless-stopped
+
+  # ── BISHENG v3.0.2 异步 worker（Celery：文档解析入库等耗时任务）──────────
+  # 官方架构 backend 与 backend_worker 共用同一 v3.0.2 镜像，仅入口命令不同。
+  bisheng-worker:
+    image: ${BISHENG_BACKEND_IMAGE:-cr.dataelem.com/dataelement/bisheng-backend:v3.0.2}
+    container_name: jty-bisheng-worker
+    environment:
+      TZ: Asia/Shanghai
+      BISHENG_PRO: "false"
+      BISHENG_JWT_SECRET: "${BISHENG_JWT_SECRET:?请在 deploy/.env 注入 64 位高熵 BISHENG_JWT_SECRET}"
+      BISHENG_JWT_ALG: ${BISHENG_JWT_ALG:-HS256}
+      JTY_DISABLE_WEB_BUILTIN_SKILLS: ${JTY_DISABLE_WEB_BUILTIN_SKILLS:-true}
+      BS_MILVUS_CONNECTION_ARGS: '{"host":"milvus","port":"19530","user":"","password":"","secure":false}'
+      BS_MILVUS_IS_PARTITION: 'true'
+      BS_MILVUS_PARTITION_SUFFIX: '1'
+      BS_ELASTICSEARCH_URL: 'http://elasticsearch:9200'
+      BS_ELASTICSEARCH_SSL_VERIFY: "{}"
+      BS_MINIO_SCHEMA: 'false'
+      BS_MINIO_CERT_CHECK: 'false'
+      BS_MINIO_ENDPOINT: 'minio:9000'
+      BS_MINIO_SHAREPOINT: 'minio:9000'
+      BS_MINIO_ACCESS_KEY: "${MINIO_ROOT_USER:?请在 deploy/.env 设置 MINIO_ROOT_USER}"
+      BS_MINIO_SECRET_KEY: "${MINIO_ROOT_PASSWORD:?请在 deploy/.env 设置 MINIO_ROOT_PASSWORD}"
+    volumes:
+      - ${BISHENG_DOCKER_DIR:-../bisheng/docker}/bisheng/config/config.yaml:/app/bisheng/config.yaml:ro
+      - ${BISHENG_DOCKER_DIR:-../bisheng/docker}/bisheng/entrypoint.sh:/app/entrypoint.sh:ro
+      - bisheng_data:/app/data
+    security_opt:
+      - seccomp:unconfined
+    command: sh entrypoint.sh worker
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      openfga:
+        condition: service_started
+    restart: unless-stopped
+
+  # ── BISHENG v3.0.2 前端（Nginx 静态 + 反代，端口契约 3001）────────────────
+  bisheng-frontend:
+    image: ${BISHENG_FRONTEND_IMAGE:-cr.dataelem.com/dataelement/bisheng-frontend:v3.0.2}
+    container_name: jty-bisheng-frontend
+    ports:
+      - "3001:3001"
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - ${BISHENG_DOCKER_DIR:-../bisheng/docker}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${BISHENG_DOCKER_DIR:-../bisheng/docker}/nginx/conf.d:/etc/nginx/conf.d:ro
+    depends_on:
+      - bisheng-backend
+    restart: unless-stopped
+
+  # ── jty-extensions（自研 FastAPI 扩展服务：Phase 0 仅 profile 占位）───────
+  # 端口契约 8090；镜像由后续批次自建（jty-extensions/Dockerfile），Phase 0 不启动。
+  # 启用方式：docker compose -f deploy/docker-compose.jty.yml --profile jty-extensions up -d
+  jty-extensions:
+    profiles: ["jty-extensions"]
+    image: ${JTY_EXTENSIONS_IMAGE:-jty-extensions:0.0.0-placeholder}
+    container_name: jty-extensions
+    ports:
+      - "${JTY_EXTENSIONS_PORT:-8090}:8090"
+    environment:
+      TZ: Asia/Shanghai
+      BISHENG_JWT_ALG: ${BISHENG_JWT_ALG:-HS256}
+      JTY_DISABLE_WEB_BUILTIN_SKILLS: ${JTY_DISABLE_WEB_BUILTIN_SKILLS:-true}
+    restart: unless-stopped
