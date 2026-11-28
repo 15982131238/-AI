@@ -1,0 +1,67 @@
+diff --git a/src/backend/bisheng/main.py b/src/backend/bisheng/main.py
+index 6665df1..9e6fda1 100644
+--- a/src/backend/bisheng/main.py
++++ b/src/backend/bisheng/main.py
+@@ -167,28 +167,41 @@ async def lifespan(app: FastAPI):
+                 await asyncio.to_thread(backfill_workbench_model_visibility)
+             except Exception:
+                 logger.exception("workbench model visibility backfill failed; continuing startup")
+-            # Skill bundles moved from node-local disk to object storage. Publish what
+-            # this host still holds so an upgraded deployment heals itself; anything it
+-            # cannot resolve is logged by name for the operator to run the migration
+-            # script on the host that has it. Runs before seeding: built-in rows are
+-            # left to the seeder, which republishes them from the image.
+-            try:
+-                from bisheng.linsight.domain.services.skill_bundle_backfill import (
+-                    backfill_skill_bundles_from_local_disk,
++            # JTY: Web 端禁内置技能播种/回填（红线 3，三层封堵之第③层）。
++            # 熔断逻辑与 bisheng-patches/backend/jty_skill_bootstrap.py 同款（Fail-Closed）：
++            # JTY_DISABLE_WEB_BUILTIN_SKILLS 默认 true → 跳过下方技能包回填与内置技能播种；
++            # 仅当显式设为 false（大小写不敏感）时恢复上游默认行为。
++            _jty_disable_web_builtin_skills = (
++                os.getenv("JTY_DISABLE_WEB_BUILTIN_SKILLS", "true").strip().lower() != "false"
++            )
++            if _jty_disable_web_builtin_skills:
++                logger.info(
++                    "[JTY-Security] JTY_DISABLE_WEB_BUILTIN_SKILLS 生效："
++                    "跳过内置技能回填与播种（Web 端三层封堵之第③层）。"
+                 )
+-
+-                await backfill_skill_bundles_from_local_disk()
+-            except Exception:
+-                logger.exception("linsight skill bundle backfill failed; continuing startup")
+-            # Ships the kernel's built-in skills into every tenant so a fresh deploy
+-            # has them without any operator step. Content-addressed and idempotent:
+-            # an unchanged image costs one existence probe per skill.
+-            try:
+-                from bisheng.linsight.domain.services.builtin_skill_seeder import seed_builtin_skills
+-
+-                await seed_builtin_skills()
+-            except Exception:
+-                logger.exception("built-in linsight skill seeding failed; continuing startup")
++            if not _jty_disable_web_builtin_skills:
++                # Skill bundles moved from node-local disk to object storage. Publish what
++                # this host still holds so an upgraded deployment heals itself; anything it
++                # cannot resolve is logged by name for the operator to run the migration
++                # script on the host that has it. Runs before seeding: built-in rows are
++                # left to the seeder, which republishes them from the image.
++                try:
++                    from bisheng.linsight.domain.services.skill_bundle_backfill import (
++                        backfill_skill_bundles_from_local_disk,
++                    )
++
++                    await backfill_skill_bundles_from_local_disk()
++                except Exception:
++                    logger.exception("linsight skill bundle backfill failed; continuing startup")
++                # Ships the kernel's built-in skills into every tenant so a fresh deploy
++                # has them without any operator step. Content-addressed and idempotent:
++                # an unchanged image costs one existence probe per skill.
++                try:
++                    from bisheng.linsight.domain.services.builtin_skill_seeder import seed_builtin_skills
++
++                    await seed_builtin_skills()
++                except Exception:
++                    logger.exception("built-in linsight skill seeding failed; continuing startup")
+             # LangfuseInstance.update()
+             yield
+         finally:

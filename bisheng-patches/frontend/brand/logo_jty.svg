@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  logo_jty.svg —— 交勘院品牌 SVG 文字占位（Phase 1A / ui-spec §1 品牌规范）
+  全称：四川省交通勘察设计研究院 · 智汇交通 AI 平台
+  说明：真实院徽位图由用户提供后替换本占位（见同目录 README.md 替换路径）。
+  色值仅取 ui-spec §1 色板：深海蓝顶栏 / 纯白文字 / 主蓝点缀。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 128" role="img"
+     aria-label="四川省交通勘察设计研究院 · 智汇交通 AI 平台">
+  <!-- 品牌图形：桥梁拱圈 + 道路中线的极简组合 -->
+  <g fill="none" stroke="#0D3B8E" stroke-width="6" stroke-linecap="round">
+    <path d="M 16 104 L 136 104" />
+    <path d="M 28 104 C 48 56 104 56 124 104" />
+    <path d="M 76 104 L 76 40" />
+  </g>
+  <circle cx="76" cy="34" r="7" fill="#155EEF" />
+  <!-- 主品牌名 -->
+  <text x="168" y="60" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif"
+        font-size="40" font-weight="700" fill="#0D3B8E">智汇交通 AI 平台</text>
+  <!-- 全称副行 -->
+  <text x="168" y="100" font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif"
+        font-size="22" font-weight="400" fill="#475569">四川省交通勘察设计研究院</text>
+  <!-- 分隔点 -->
+  <circle cx="636" cy="93" r="5" fill="#155EEF" />
+</svg>

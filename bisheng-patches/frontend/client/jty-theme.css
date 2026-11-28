@@ -1,0 +1,162 @@
+/* ============================================================================
+ * jty-theme.css —— 交勘院蓝白主题覆写（client 端）
+ * 主题名：四川省交通勘察设计研究院 · 智汇交通AI 平台
+ * 依据：docs/ui-spec.md §1 设计 Token（色板锁定）+ §5 CSS 兜底隐藏
+ * 落地方式：随 bisheng-patches 交付，前端构建时在 client 入口最后引入，
+ *           或经 Nginx 以静态样式注入（部署侧二选一，见 brand/README.md）。
+ * 硬约束：本文件全部 6 位 hex 色值仅允许 ui-spec §1 色板（验收 B3 正则断言）；
+ *         --jty-danger / --jty-success 仅限红框溯源/报错态与同步绿点，克制使用。
+ * ========================================================================== */
+
+/* ---------------------------------------------------------------------------
+ * 1. 设计 Token（ui-spec §1 色板，一一对应，禁止色板外取值）
+ * ------------------------------------------------------------------------ */
+:root {
+  /* 主色系 */
+  --jty-primary: #155EEF;          /* 主色：主按钮、链接、用户气泡、选中态 */
+  --jty-primary-hover: #0E49C6;    /* 主色悬停 */
+  --jty-primary-soft: #EBF2FF;     /* 主色浅底（选中背景） */
+  --jty-nav-deep: #0D3B8E;         /* 深海蓝：顶栏（高 56px）品牌区与核心激活态 */
+
+  /* 背景与边框 */
+  --jty-bg-canvas: #FFFFFF;        /* 纯白：主对话画布、文档阅读画布 */
+  --jty-bg-subtle: #F4F7FC;        /* 冰浅蓝：左侧导航 220px / 右侧抽屉 360px */
+  --jty-border: #E2E8F0;           /* 边框灰：功能分区描边 */
+
+  /* 文字 */
+  --jty-text-main: #0F172A;        /* 主文字 */
+  --jty-text-muted: #475569;       /* 次文字 */
+
+  /* 克制色（仅限指定场景） */
+  --jty-danger: #D93025;           /* 仅限 PDF 红框溯源与报错态 */
+  --jty-success: #1E8E3E;          /* 仅限同步成功绿点 */
+
+  /* 品牌字号 / 命名 */
+  --jty-brand-title: "智汇交通 AI 平台";
+  --jty-brand-full: "四川省交通勘察设计研究院 · 智汇交通 AI 平台";
+}
+
+/* ---------------------------------------------------------------------------
+ * 2. shadcn 主题引擎 HSL 覆写（ui-spec §1 指定的 8 项，client 端同步写入）
+ *    HSL 形态不产生额外 hex 色值，满足色板锁定断言。
+ * ------------------------------------------------------------------------ */
+:root,
+[data-theme="light"] {
+  --primary: 220 87% 51%;             /* 对应 --jty-primary */
+  --primary-foreground: 0 0% 100%;    /* 主色上的前景白 */
+  --background: 0 0% 100%;            /* 画布纯白 */
+  --foreground: 222 47% 11%;          /* 主文字 */
+  --muted: 218 50% 97%;               /* 冰浅蓝辅助底 */
+  --muted-foreground: 215 16% 47%;    /* 次文字 */
+  --border: 214 32% 91%;              /* 边框灰 */
+  --ring: 220 87% 51%;                /* 聚焦环与主色一致 */
+}
+
+/* ---------------------------------------------------------------------------
+ * 3. 三栏蓝白布局配色（顶栏 56px / 左导航 220px / 右抽屉 360px）
+ * ------------------------------------------------------------------------ */
+.jty-app-header {
+  height: 56px;
+  min-height: 56px;
+  background-color: var(--jty-nav-deep);
+  color: var(--jty-bg-canvas);
+  border-bottom: 1px solid var(--jty-border);
+}
+
+.jty-app-header a,
+.jty-app-header .brand-title {
+  color: var(--jty-bg-canvas);
+}
+
+.jty-app-sider {
+  width: 220px;
+  background-color: var(--jty-bg-subtle);
+  border-right: 1px solid var(--jty-border);
+  color: var(--jty-text-main);
+}
+
+.jty-app-sider .menu-item:hover {
+  background-color: var(--jty-primary-soft);
+  color: var(--jty-primary);
+}
+
+.jty-app-sider .menu-item.active,
+.jty-app-sider .menu-item[aria-selected="true"] {
+  background-color: var(--jty-primary-soft);
+  color: var(--jty-primary);
+  border-left: 2px solid var(--jty-primary);
+}
+
+.jty-app-canvas {
+  background-color: var(--jty-bg-canvas);
+  color: var(--jty-text-main);
+}
+
+.jty-app-drawer {
+  width: 360px;
+  background-color: var(--jty-bg-subtle);
+  border-left: 1px solid var(--jty-border);
+}
+
+/* 次级文字统一收口 */
+.jty-text-muted {
+  color: var(--jty-text-muted);
+}
+
+/* 主按钮（蓝底白字，hover 加深） */
+.jty-btn-primary {
+  background-color: var(--jty-primary);
+  color: var(--jty-bg-canvas);
+  border: 1px solid var(--jty-primary);
+}
+.jty-btn-primary:hover {
+  background-color: var(--jty-primary-hover);
+  border-color: var(--jty-primary-hover);
+}
+
+/* 用户气泡 / AI 回答卡片 */
+.jty-bubble-user {
+  background-color: var(--jty-primary);
+  color: var(--jty-bg-canvas);
+  border-radius: 8px;
+}
+.jty-card-answer {
+  background-color: var(--jty-primary-soft);
+  border: 1px solid var(--jty-border);
+  border-radius: 8px;
+}
+
+/* 克制色占位：PDF 红框溯源 / 报错态、同步绿点（Phase 1B 起真实启用） */
+.jty-locator-frame {
+  outline: 2px solid var(--jty-danger);   /* 仅红框溯源 */
+}
+.jty-state-error {
+  color: var(--jty-danger);               /* 仅报错态 */
+}
+.jty-sync-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--jty-success);   /* 仅同步绿点 */
+}
+
+/* ---------------------------------------------------------------------------
+ * 4. CSS 兜底隐藏（ui-spec §5）：冗余菜单与 Web 技能执行面的最后一道兜底。
+ *    注：DOM 物理移除/禁渲染由 RBAC 源头 + 补丁承担；Nginx 403(40301) 为
+ *    接口层封堵。本节仅是三层封堵中的 CSS 兜底层。
+ * ------------------------------------------------------------------------ */
+[data-jty-hidden="web-skill-exec"],
+[data-menu-key="subscription"],
+[data-menu-key="channel"],
+[data-menu-key="linsight_task_mode"] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* 普通员工视野下 Web 端技能「运行/上传」类控件兜底隐藏（正常态应为 DOM 不存在，
+   此选择器仅拦截带 data-jty-hidden 标注的越界渲染） */
+.jty-web-skill-run,
+.jty-web-skill-upload {
+  display: none !important;
+}
