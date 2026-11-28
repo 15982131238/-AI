@@ -1,0 +1,2 @@
+# 合成违规样例②（Synthetic）：缺少 JTY_DISABLE_WEB_BUILTIN_SKILLS=true
+BISHENG_JWT_SECRET=<64位高熵随机串，部署时注入>

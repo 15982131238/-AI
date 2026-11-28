@@ -1,0 +1,3 @@
+# 合成合规样例（Synthetic）：占位符形态 + 显式 true
+BISHENG_JWT_SECRET=<64位高熵随机串，部署时注入>
+JTY_DISABLE_WEB_BUILTIN_SKILLS=true

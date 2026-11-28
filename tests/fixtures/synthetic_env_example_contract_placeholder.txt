@@ -1,0 +1,5 @@
+# 合成合规样例（Synthetic）：00_plan 第 4 节契约建议的示例占位符（逐字形态）
+# 回归目标（attempt-2 F1）：该占位符长度 36、含 3 类字符，会命中高熵启发式；
+# 判定次序修复后必须判 ok（占位符识别优先于高熵启发式）。
+BISHENG_JWT_SECRET=changeme-64-char-high-entropy-secret
+JTY_DISABLE_WEB_BUILTIN_SKILLS=true
