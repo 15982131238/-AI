@@ -463,11 +463,19 @@ def test_main_import_fail_closed_without_env() -> None:
         if not key.startswith("JTY_MODEL")
     }
     code = f"import sys; sys.path.insert(0, r'{_APP_DIR}'); import main"
+    # 显式指定子进程 IO 编码：Windows 默认 cp936/gbk 会把子进程 stderr 中的
+    # 非 ASCII 字节解码成 UnicodeDecodeError，导致 proc.stderr 变 None，
+    # 断言行抛 TypeError 而非预期的 ProxyConfigError 匹配失败。
+    # 同时显式注入 PYTHONIOENCODING，确保子进程写出侧即产出 UTF-8 字节。
+    child_env = dict(filtered_env)
+    child_env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
-        env=filtered_env,
+        encoding="utf-8",
+        errors="replace",
+        env=child_env,
         timeout=60,
     )
     assert proc.returncode != 0, f"缺配置时 import main 不应成功\nstdout: {proc.stdout}"
