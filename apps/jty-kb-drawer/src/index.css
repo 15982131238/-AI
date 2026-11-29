@@ -1,0 +1,53 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * 色板变量：与 src/theme/tokens.ts 保持一致（单一事实来源 = tokens.ts）。
+ * 仅使用 docs/ui-spec.md 第 1 节白名单色值，严禁渐变/霓虹/杂色。
+ */
+:root {
+  --jty-primary: #155EEF;
+  --jty-primary-hover: #0E49C6;
+  --jty-nav-deep: #0D3B8E;
+  --jty-bg-canvas: #FFFFFF;
+  --jty-bg-subtle: #F4F7FC;
+  --jty-border: #E2E8F0;
+  --jty-text-main: #0F172A;
+  --jty-text-muted: #475569;
+  --jty-danger: #D93025;
+  --jty-success: #1E8E3E;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--jty-bg-canvas);
+  color: var(--jty-text-main);
+  font-family: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+  /* 硬验收：无横向滚动条 */
+  overflow-x: hidden;
+}
+
+.jty-btn-primary {
+  background-color: var(--jty-primary);
+  color: var(--jty-bg-canvas);
+  border: 1px solid var(--jty-primary);
+  border-radius: 4px;
+}
+
+.jty-btn-primary:hover {
+  background-color: var(--jty-primary-hover);
+  border-color: var(--jty-primary-hover);
+}
+
+.jty-card {
+  background-color: var(--jty-bg-canvas);
+  border: 1px solid var(--jty-border);
+  border-radius: 4px;
+}
