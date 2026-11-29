@@ -1,0 +1,109 @@
+{
+  "enabled": true,
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "JTY 审计账本-会话启动",
+            "command": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event SessionStart",
+            "commandWindows": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event SessionStart",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "JTY 审计账本-用户提交",
+            "command": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event UserPromptSubmit",
+            "commandWindows": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event UserPromptSubmit",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "JTY 审计账本-工具调用前",
+            "command": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event PreToolUse",
+            "commandWindows": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event PreToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "JTY 审计账本-工具调用后",
+            "command": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event PostToolUse",
+            "commandWindows": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event PostToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "JTY 审计账本-子智能体启动",
+            "command": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event SubagentStart",
+            "commandWindows": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event SubagentStart",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "JTY 审计账本-子智能体结束",
+            "command": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event SubagentStop",
+            "commandWindows": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event SubagentStop",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "JTY 审计账本-会话结束",
+            "command": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event Stop",
+            "commandWindows": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event Stop",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "JTY 审计账本-会话退出",
+            "command": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event SessionEnd",
+            "commandWindows": "python \"${MINIMAX_PROJECT_DIR}/.zcode/hooks/audit_logger.py\" --event SessionEnd",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

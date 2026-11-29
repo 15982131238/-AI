@@ -20,6 +20,7 @@ model: account:zai-individual-coding-plan/GLM-5.4$max
 
 - 在 `_branch_products/` 写 `escalation_diary.md`：根因分析（文件:行号 + 机理）、修复方案、验证证据、对执行员原假设的纠错说明。
 - 修复代码 + 更新 `escalation_diff.patch`。
+- 报告须显式给出**原执行员被推翻的那条前提假设**及其纠错依据，供终审写入《成员表现审计表》。
 
 ## 失败处置（熔断）
 

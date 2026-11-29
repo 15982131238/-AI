@@ -16,11 +16,48 @@ description: 交勘院智汇交通AI平台多智能体闭环总控技能。仅�
 4. `git status` + `git log --oneline -5` + 目录树，确认仓库干净、无未合并遗留分支。
 5. 工具链预检必须以与验收命令表逐字相同的命令形态执行（含裸入口/`python -m` 差异），并记录 `which -a <cmd>` 全部候选。
 
+## 0.1 本机运行时适配（MiniMax Code）
+
+本批在 **MiniMax Code（MCode）** 运行时执行，调度映射如下（`task` 工具派单，`agent_name` 取自定义 Agent 稳定名）：
+
+| 角色 | MCode 调度方式 | agent_name |
+|---|---|---|
+| 总控（主会话 /workflow 技能） | 当前会话自身 | — |
+| 分支执行员 | `task` 工具派单 | `branch-executor` |
+| 分支验收员 | `task` 工具派单（只读） | `branch-verifier` |
+| 集成汇总员 | `task` 工具派单 | `integrator` |
+| 代码评审员 | `task` 工具派单（只读） | `code-reviewer` |
+| 终审与审计员 | `task` 工具派单（只读） | `final-auditor` |
+| 高阶攻坚员 | `task` 工具派单 | `escalation-solver` |
+
+- **并行度**：同一条消息内并列发出多个 `task` 调用，分支数控制在 2~6。
+- **子 Agent 不得再派子 Agent**；子 Agent 只产出 Worktree 内 `_branch_products/` 产物与该 Worktree 的代码改动。
+- **角色提示词单一真源**：`.zcode/agents/<role>.md`（入库）；MCode Agent 定义在 `C:/Users/Administrator/.minimax/agents/<role>/agent.md`，两者正文必须一致，由 `scripts/workflow_sync_check.py` 确定性门禁校验（漂移即 exit 1）。
+- **技能可发现性**：本 SKILL.md 同步投影到 `<项目根>/.minimax/skills/workflow/SKILL.md`（项目级）与 `C:/Users/Administrator/.minimax/skills/workflow/SKILL.md`（用户级），保证 `/workflow` 在任何会话可触发。
+
+## 0.2 Hooks 机器账本（配置位置与开工自检）
+
+- **MCode 只认两处 hooks 配置**：`<项目根>/.minimax/hooks.json` 与 `{DATA_DIR}/hooks.json`（本机 `C:/Users/Administrator/.minimax/hooks.json`）。
+  `.zcode/config.json` 是旧运行时（ZCode）的 schema，**在 MCode 下不生效**——Phase 0 / Phase 1A 账本全程缺位即由此导致。
+- 已配置：项目级 `E:\科研+论文\0.1、企业级AI\.minimax\hooks.json`（入库共享，需用户在 设置→钩子→项目 打开开关）+ 用户级 `C:\Users\Administrator\.minimax\hooks.json`（开箱生效）。
+- 事件覆盖：`SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / SubagentStart / SubagentStop / Stop / SessionEnd`，全部调用 `.zcode/hooks/audit_logger.py`。
+- 落盘：`.workflow/runs/<批次号>/00_hooks_audit.jsonl`，每行一个 JSON，字段 `ts / event / tool / session / cwd / batch / detail / resp`。
+- **批次闸门**：`.workflow/CURRENT_BATCH` 不存在时账本脚本静默跳过（不建目录、不落盘）。**批次结束必须清空该文件**，否则无关会话会写进批次账本。
+- **开工自检（强制，建批后派单前执行）**：
+
+  ```bash
+  python .zcode/hooks/audit_logger.py --event SessionStart
+  # 随后核对 .workflow/runs/<批次号>/00_hooks_audit.jsonl 行数已增加（≥1）
+  ```
+
+  缺位即按 `[环境问题]` 处置（查 hooks 开关 + CURRENT_BATCH + 脚本路径），并在本批 `00_plan.md` 记录「账本可信度口径」。
+
 ## 1. 建批（Step 1）
 
 - 生成批次号：`YYYYMMDD-HHMM-<短名>`（如 `20261128-1030-phase0`）。
 - 写入 `.workflow/CURRENT_BATCH`（单行，仅批次号）。
 - 创建目录树：`.workflow/runs/<批次号>/` 下 `01_branches/`、`02_summary/`、`03_integration/`、`04_review/`、`05_final/`。
+- 执行 §0.2 开工自检。
 
 ## 2. 调查与拆解（Step 2）→ 落盘 00_plan.md
 
@@ -39,7 +76,7 @@ git worktree add .workflow/worktrees/branch-<批次短名>-<分支名> -b branch
 - 每个 Worktree 是完全独立副本，分支之间物理隔离，杜绝并发覆盖。
 - 批次结束（合并或熔断）后必须 `git worktree remove` 清理。
 
-## 4. 派单（Step 4）→ Agent(subagent_type="branch-executor")
+## 4. 派单（Step 4）→ `task(agent_name="branch-executor")`
 
 派单 prompt 必须显式包含以下 8 要素（缺一即为派单缺陷）：
 
@@ -52,9 +89,15 @@ git worktree add .workflow/worktrees/branch-<批次短名>-<分支名> -b branch
 7. 红线摘录（CLAUDE.md 第 2 节中与本任务相关条目原文）；
 8. 日记要求：每次尝试在 Worktree 的 `_branch_products/` 下产出 `attempt-<N>_diary.md`、`attempt-<N>_assumptions.md`、`attempt-<N>_diff.patch`（`git diff > ...`）。
 
-多个分支并行派发（同一消息多个 Agent 调用）。
+### 派单模板附加硬约束（Phase 0 / Phase 1A 复盘沉淀）
 
-## 5. 验收（Step 5）→ Agent(subagent_type="branch-verifier")
+① **白名单模板固定包含**：`tests/fixtures/synthetic_*` 与仓库级工程文件（`.gitattributes` / `.editorconfig` 等，按需）。缺项即视为派单缺陷。
+② **既有测试基线数必须实测**：以基线提交实测收集数为准（`git show <基线commit> --stat` → 在基线上跑 `pytest --collect-only -q` 计数），**禁止沿用全集预估或拍脑袋数字**；并注明「新分支合入后全集数字会变」。
+③ **SQL / 正则 / 文本断言类命令**：进入派单验收命令表前，必须先在合成样例上冒烟验证「不跨注释、不跨语句命中」；冒烟未过不得进表（Phase 0 CMD7 误报与 Phase 1A 验收员 MISMATCH 的共同根因）。
+
+多个分支并行派发（同一消息多个 `task` 调用）。
+
+## 5. 验收（Step 5）→ `task(agent_name="branch-verifier")`
 
 - 对每个分支派只读验收员，必须把 00_plan.md 中的验收命令表原文写入派单。
 - 验收员在 Worktree 内真实执行命令，原始 stdout/stderr 与真实 `$?` 落盘 `_branch_products/verify-<N>_raw.log`，输出 `verify-<N>_report.md`。
@@ -72,7 +115,7 @@ cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit
 
 然后把 `_branch_products/` 全部产物拷贝归档到主仓 `.workflow/runs/<批次号>/01_branches/<分支名>/`。
 
-## 7. 集成（Step 7）→ Agent(subagent_type="integrator")
+## 7. 集成（Step 7）→ `task(agent_name="integrator")`
 
 - 集成汇总员收集全部分支的接口契约与前提假设，产出 `02_summary/alignment_report.md`（字段/路由/假设冲突对齐）。
 - 在主仓创建 `integrate/<批次号>` 分支，依次 merge 各分支，冲突与解决记录写 `03_integration/merge_log.txt`。
@@ -87,19 +130,28 @@ cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit
 
 - 向用户汇报：批次总览 + final_audit 结论 + member_optimization 摘要。
 - **等待用户确认后**：本地 `gitleaks git -v --redact .`（0 检出）→ merge `integrate/<批次号>` 到 main → 用户自行推送 GitHub。
-- 清理：`git worktree remove` 全部 Worktree、删除远期分支、清空 `.workflow/CURRENT_BATCH`。
+- 清理：`git worktree remove` 全部 Worktree、删除远期分支、**清空 `.workflow/CURRENT_BATCH`**（否则账本闸门失效，批次账本会被后续无关会话污染）。
 - 若 final-auditor 给出优化建议，提醒用户修订对应 `.zcode/agents/*.md` 后再进下一批次。
+
+## 9.5 总控环境纪律
+
+- 总控层所有取退出码的命令**同样禁管道**（`bash 脚本 | grep | tail`、`cmd | tail; echo $?` 取到的都是管道末端退出码）；必须重定向落盘后直测，或用 `PIPESTATUS`。
+- 跨 Git Bash / Windows python 传路径必须 `cygpath -m` 或相对化；含中文/空格的路径一律双引号包裹。
+- 判定 clone / 下载成功必须以 `git status` 干净 + 文件清单/哈希核验为准，**禁止以对象库存在性判定**。
+- 工具链预检必须以与验收命令表**逐字相同的命令形态**执行，并记录 `which -a <cmd>` 的全部候选（裸入口 vs `python -m` 差异会导致误判）。
+- Windows PowerShell 5.1 默认 GBK：脚本头写 `# -*- coding: utf-8 -*-` + `[Console]::OutputEncoding`/`$env:PYTHONIOENCODING='utf-8'`；中文路径**不要**用 `Set-Location`（用绝对路径或 `(Get-Location).Path`）。
 
 ## 10. 模型阶梯（本环境映射）
 
-| 角色 | Agent 文件 | 模型档位 |
-|---|---|---|
-| 分支执行员 branch-executor | .zcode/agents/branch-executor.md | GLM-5.3-Flash$high（快、省） |
-| 分支验收员 branch-verifier | .zcode/agents/branch-verifier.md | GLM-5.3-Flash$high（只读工具） |
-| 集成汇总员 integrator | .zcode/agents/integrator.md | GLM-5.3-Flash$high |
-| 高阶攻坚员 escalation-solver | .zcode/agents/escalation-solver.md | GLM-5.4$max（高档） |
-| 代码评审员 code-reviewer | .zcode/agents/code-reviewer.md | GLM-5.4$max（只读工具） |
-| 终审与审计员 final-auditor | .zcode/agents/final-auditor.md | GLM-5.4$max（只读工具） |
+| 角色 | 配置文件（真源） | MCode agent_name | 模型档位 |
+|---|---|---|---|
+| 总控 | .zcode/skills/workflow/SKILL.md | — | 主会话模型 |
+| 分支执行员 branch-executor | .zcode/agents/branch-executor.md | branch-executor | GLM-5.3-Flash$high（快、省） |
+| 分支验收员 branch-verifier | .zcode/agents/branch-verifier.md | branch-verifier | GLM-5.3-Flash$high（只读工具） |
+| 集成汇总员 integrator | .zcode/agents/integrator.md | integrator | GLM-5.3-Flash$high |
+| 高阶攻坚员 escalation-solver | .zcode/agents/escalation-solver.md | escalation-solver | GLM-5.4$max（高档） |
+| 代码评审员 code-reviewer | .zcode/agents/code-reviewer.md | code-reviewer | GLM-5.4$max（只读工具） |
+| 终审与审计员 final-auditor | .zcode/agents/final-auditor.md | final-auditor | GLM-5.4$max（只读工具） |
 
 ## 11. 总控禁止事项（违反即失败）
 
@@ -109,4 +161,7 @@ cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit
 - 严禁跳过 Worktree 直接在主仓工作区开发。
 - 严禁在同一分支重试超过 3 次或无视相同错误指纹继续烧 Token。
 - 严禁经管道捕获任何验收/门禁/长任务的退出码（`bash 脚本 | grep | tail` 与 `cmd | tail; echo $?` 都会取到管道末端的退出码）；必须无管道直测，或落盘日志后读取，或用 PIPESTATUS。
+- 严禁让子 Agent 直接改主仓工作区（除其指定 Worktree 内）；子 Agent 产物一律回收进 `_branch_products/` 再归档。
+- 严禁把 Hooks 账本缺位直接当作成员造假证据：须先按 `[环境问题]` 定性并降级为「日记 + 验收日志交叉核对」口径（Phase 0 / Phase 1A 先例）。
+- 严禁在未执行 §0.2 开工自检的情况下宣称「账本已落盘」。
 - 会话开工自检 Hooks 账本：确认 `.workflow/runs/<批次>/00_hooks_audit.jsonl` 在本会话真实落盘；缺位即按 [环境问题] 处置（诊断 hooks 配置），并在 00_plan 记录机器账本可信度口径（对照 Phase 0/1A 先例：日记+验收日志交叉核对从严标注）。
