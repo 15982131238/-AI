@@ -15,6 +15,7 @@ description: 交勘院智汇交通AI平台多智能体闭环总控技能。仅�
 3. 读 `docs/交通院企业AI平台实施方案.md` 中与任务相关的章节（该文件极长，用 Grep 定位章节再局部读取）。
 4. `git status` + `git log --oneline -5` + 目录树，确认仓库干净、无未合并遗留分支。
 5. 工具链预检必须以与验收命令表逐字相同的命令形态执行（含裸入口/`python -m` 差异），并记录 `which -a <cmd>` 全部候选。
+6. **门禁环境口径（本机 MCode 运行时强制）**：MCode 会给每个 shell 注入 `PYTHONIOENCODING=utf-8:surrogateescape`（Process 级），子进程因此写 UTF-8，而 `subprocess.run(text=True)` 按 locale（cp936）解码 → 解码崩溃。**所有 pytest 验收命令必须写成 `set PYTHONUTF8=1 && python -m pytest ...`（Windows）或 `PYTHONUTF8=1 python -m pytest ...`（POSIX）**，使父子进程编码一致、门禁在任何环境下结果一致。严禁用「本机当时通过」代替「可复现通过」。
 
 ## 0.1 本机运行时适配（MiniMax Code）
 
@@ -94,6 +95,7 @@ git worktree add .workflow/worktrees/branch-<批次短名>-<分支名> -b branch
 ① **白名单模板固定包含**：`tests/fixtures/synthetic_*` 与仓库级工程文件（`.gitattributes` / `.editorconfig` 等，按需）。缺项即视为派单缺陷。
 ② **既有测试基线数必须实测**：以基线提交实测收集数为准（`git show <基线commit> --stat` → 在基线上跑 `pytest --collect-only -q` 计数），**禁止沿用全集预估或拍脑袋数字**；并注明「新分支合入后全集数字会变」。
 ③ **SQL / 正则 / 文本断言类命令**：进入派单验收命令表前，必须先在合成样例上冒烟验证「不跨注释、不跨语句命中」；冒烟未过不得进表（Phase 0 CMD7 误报与 Phase 1A 验收员 MISMATCH 的共同根因）。
+④ **所有 pytest 类验收命令必须带 `PYTHONUTF8=1` 前缀**（见 §0 第 6 条）。派单表里出现裸 `python -m pytest` 即视为派单缺陷——它在本机 MCode 运行时下会因编码错配假失败（Phase 1A 的 113 passed 在 ZCode 运行时成立、在 MCode 下不可复现，即此类缺陷实例）。
 
 多个分支并行派发（同一消息多个 `task` 调用）。
 
