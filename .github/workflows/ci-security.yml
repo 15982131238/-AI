@@ -64,4 +64,8 @@ jobs:
       #    本分支独立存在时 tests/ 仅有 .gitkeep，pytest 退出码 5（无用例），
       #    属预期中间态；多分支合流后退出码归 0
       - name: pytest 回归测试
+        env:
+          # 统一强制 UTF-8：避免 Windows/不同 locale 下子进程 stderr 解码
+          # 与源码读取编码漂移导致的假失败（批次 20261129-1230-phase1b D-2）
+          PYTHONUTF8: "1"
         run: pytest tests/ -q
