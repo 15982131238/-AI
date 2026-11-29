@@ -8,6 +8,8 @@
 契约要点（逐字对齐，供其它分支与前端依赖）：
 - ``event`` ∈ {``kb.asset.added``, ``kb.asset.updated``, ``kb.asset.removed``}；
 - ``data`` 为 dict，**必含** ``asset_id`` / ``asset_type`` / ``title`` / ``updated_at``；
+- ``updated_at`` 一律经 :func:`normalize_updated_at` 归一化（M-8 时间口径）：
+  naive ISO 视为东八区补 ``+08:00``；已带偏移逐字保留；非 ISO 抛 ``ValueError``；
 - ``id`` 为 str（单调递增或稳定 id；空串表示由 broker 在 publish 时分配）。
 
 设计取向（与 Phase 1A 同风格）：
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 #: 知识库资产新增事件名（契约字面量，前端按此订阅）
@@ -50,6 +53,39 @@ SSE_FIELD_SEPARATOR = "\n"
 #: SSE 帧结束分隔符（空行，浏览器 EventSource 依此切帧）
 SSE_FRAME_SEPARATOR = "\n\n"
 
+#: M-8 时间口径默认时区：东八区（naive ISO 一律视为东八区本地时间）
+DEFAULT_TZ_OFFSET = timezone(timedelta(hours=8))
+
+
+def normalize_updated_at(value: str) -> str:
+    """把 ``updated_at`` 归一化为带时区偏移的 ISO8601 字符串（契约 M-8）。
+
+    规则（Fail-Closed，跨分支契约 K6 / M-8 逐字语义）：
+
+    - naive ISO（无时区）→ 视为东八区，补 ``+08:00`` 偏移；
+    - 已带偏移 → **逐字保留原字符串**（原偏移不动，帧内容零漂移，
+      既有断言逐字比对不受影响）；
+    - 非 ISO 可解析格式 → 抛 ``ValueError``，绝不放行半成品时间污染前端。
+
+    :param value: 事件载荷中的 ``updated_at`` 字符串；
+    :return: 归一化后的字符串（恒带时区偏移）；
+    :raises TypeError: 入参不是 ``str``（类型契约）；
+    :raises ValueError: 入参不是可解析的 ISO8601 格式。
+    """
+    if not isinstance(value, str):
+        raise TypeError(
+            f"updated_at 必须为 str，实际类型：{type(value).__name__}"
+        )
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"updated_at 非 ISO8601 可解析格式：{value!r}") from exc
+    if parsed.tzinfo is None:
+        # naive → 视为东八区本地时间，补 +08:00 偏移
+        return parsed.replace(tzinfo=DEFAULT_TZ_OFFSET).isoformat()
+    # 已带偏移 → 逐字保留原串（不重排格式，保证既有契约断言与 SSE 帧内容零漂移）
+    return value
+
 
 @dataclass(frozen=True)
 class KbEvent:
@@ -77,6 +113,15 @@ class KbEvent:
             raise ValueError(f"data 缺少必填字段：{missing}")
         if not isinstance(self.id, str):
             raise ValueError(f"id 必须为 str，实际类型：{type(self.id).__name__}")
+        # M-8 时间口径：``updated_at`` 一律经归一化（naive 补 +08:00 / 带偏移保留 /
+        # 非 ISO 抛 ValueError）；归一化结果写回 data，保证 SSE 帧内恒带时区偏移。
+        # 缺字段校验在上、归一化在下 → 既有必填字段校验语义完全不变。
+        normalized_updated_at = normalize_updated_at(self.data["updated_at"])
+        if normalized_updated_at != self.data["updated_at"]:
+            # frozen dataclass 标准写法：经 object.__setattr__ 替换整个 data 副本
+            object.__setattr__(
+                self, "data", {**self.data, "updated_at": normalized_updated_at}
+            )
 
     def with_id(self, event_id: str) -> "KbEvent":
         """返回替换了 ``id`` 的新事件（frozen dataclass 安全派生）。"""
