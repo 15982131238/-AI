@@ -1,6 +1,30 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""JTY 多智能体机器审计账本（Hooks 自动日记）v2。
+"""JTY 多智能体机器审计账本（Hooks 自动日记）v3。
+
+v3 变更（2026-11-29，FA-6 并发追加加固，修复 1B FA-3「账本 1/1822 交错坏行」）：
+  根因（1B 终审 final_audit.md §5：第 60 行交错截断碎片）：v2 的 O_EXCL
+  锁文件方案存在「锁文件存在 ≠ 持锁者存活」歧义——Windows 下持锁进程
+  打开着锁文件句柄期间，其他进程走 PermissionError 分支按 mtime>30s 误判
+  为陈锁并 os.remove，随后与仍存活的慢持锁者并发写入 → 行交错截断。
+  小规模压测（400 行）不足以暴露该低频竞态，真实 1822 行运行即命中。
+  加固三条（接口契约 K9）：
+    1. 追加句柄统一 os.open(O_RDWR|O_CREAT|O_APPEND)；整行先在内存完成
+       序列化（main 内一次 json.dumps），再以单次 os.write 落盘
+       （短写在锁内续写兜底，不会交错）；
+    2. 跨进程单写者锁改为内核级文件锁，生命周期与打开句柄绑定：
+       Windows 用 msvcrt.locking（锁定文件首 1 字节区域，LK_NBLCK 忙等），
+       POSIX 用 fcntl.flock（LOCK_EX|LOCK_NB）——进程崩溃时句柄关闭、
+       内核自动释放锁，彻底消灭「陈锁误删」竞态；两平台分支互不调用、
+       互不干扰（按 os.name 分派，另一平台的锁模块根本不导入）；
+    3. 写入直用 os.write（Python 层零缓冲，无 text/buffered writer），
+       行内容即时落盘，杜绝进程退出丢尾行；锁内另检文件尾缺换行的
+       历史撕裂残行并先补一个换行，防新行粘连旧残行。
+  向后兼容（硬约束，K9）：CLI 形态
+  `python .zcode/hooks/audit_logger.py --event <name>` 与 JSONL 字段
+  ts/event/tool/session/cwd/batch/detail/resp 不变；既有 JSONL 可继续
+  续写（旧格式行在其后正常追加）；任何自身异常绝不抛出到调用方
+  （hooks 失败不能弄崩用户会话，失败静默或写 stderr）。
 
 v2 变更（2026-11-29，修复「Phase 0 / Phase 1A 账本缺位」根因）：
   根因：旧版账本配置写在 .zcode/config.json（ZCode 运行时的 schema），
@@ -30,7 +54,23 @@ import os
 import sys
 import time
 
+_IS_WINDOWS = os.name == "nt"
+if _IS_WINDOWS:
+    import msvcrt  # Windows 内核级文件区域锁（仅本平台分支使用）
+else:
+    import fcntl  # POSIX 全文件排它锁（仅本平台分支使用）
+
 MARKER = os.path.join(".zcode", "hooks", "audit_logger.py")
+
+# Windows CRT _open 不指定 _O_BINARY 时默认文本模式（_fmode=O_TEXT），
+# os.write 的 \n 会被翻译成 \r\n、os.read 也会做反向翻译——账本必须
+# 字节级忠实写入，故追加句柄强制 O_BINARY（POSIX 无此旗标，兜底为 0）
+_O_BINARY = getattr(os, "O_BINARY", 0)
+
+# ---- FA-6 锁参数（模块级常量：压测/单测可覆盖调参；调参失败回落默认值重跑）----
+LOCK_BYTES = 1                # msvcrt.locking 锁定的字节数（文件首 1 字节区域）
+LOCK_DEADLINE_SECONDS = 60.0  # 获取锁的最长等待（与 v2 deadline 口径一致）
+LOCK_RETRY_INTERVAL = 0.005   # 锁忙等重试间隔（秒）
 
 
 def _is_project_root(path: str) -> bool:
@@ -73,51 +113,107 @@ def _truncate(text: str, limit: int = 800) -> str:
     return text
 
 
-def _atomic_append(path: str, line: str) -> None:
-    """并发安全地追加一行 JSONL。
+def _lock_exclusive(fd: int) -> None:
+    """FA-6 跨进程单写者锁：阻塞至获得为止，超时抛 OSError 子类。
 
-    背景：多个会话 / 子 Agent 并发写同一账本时，普通文本追加会被拆成多次系统
-    调用而互相穿插，导致整行 JSON 损坏（审计账本一旦有坏行就不可机器解析）。
-    实测（8 进程 × 50 行并发压测，Windows）：
-        文本模式 f.write      → 330/400 行，7 行损坏
-        O_APPEND + os.write  → 370/400 行，9 行损坏（Windows 上 O_APPEND 非原子）
-        O_EXCL 锁文件 + 追加 → 400/400 行，0 行损坏  ✅
-    故采用独占锁文件（O_CREAT|O_EXCL 原子创建）串行化写入，并带陈旧锁兜底，
-    防止进程崩溃遗留锁导致死锁。
+    Windows：msvcrt.locking 锁定文件首 LOCK_BYTES 字节区域。该操作相对
+    当前文件指针，故先 lseek 到 0；用 LK_NBLCK 非阻塞 + 忙等重试以便受控
+    于 deadline（内核锁与句柄生命周期绑定：持锁进程崩溃即自动释放，
+    不存在陈锁需要「误删」，这正是 v2 O_EXCL 方案的根因所在）。
+    POSIX：fcntl.flock 对整文件加 LOCK_EX|LOCK_NB，同样忙等至 deadline。
+    两个平台分支互不调用、互不干扰（_IS_WINDOWS 分派，另一平台模块不导入）。
     """
-    lock_path = path + ".lock"
-    deadline = time.time() + 60
-    fd = None
-    while fd is None:
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        except FileExistsError:
-            pass
-        except PermissionError:
-            # Windows：锁文件已被他人打开且未共享 -> 同样视为被占用
+    deadline = time.time() + LOCK_DEADLINE_SECONDS
+    if _IS_WINDOWS:
+        os.lseek(fd, 0, os.SEEK_SET)
+        while True:
             try:
-                if time.time() - os.path.getmtime(lock_path) > 30:
-                    os.remove(lock_path)
-                    continue
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, LOCK_BYTES)
+                return
             except OSError:
-                pass
-            if time.time() > deadline:
-                raise
-            time.sleep(0.003)
-            continue
-        if fd is None:
-            if time.time() > deadline:
-                raise RuntimeError("audit ledger lock timeout")
-            time.sleep(0.003)
+                # 区域已被其他进程锁定：忙等重试，超时向上抛（由 safe 包装兜底）
+                if time.time() > deadline:
+                    raise
+                time.sleep(LOCK_RETRY_INTERVAL)
+    else:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except OSError:
+                if time.time() > deadline:
+                    raise
+                time.sleep(LOCK_RETRY_INTERVAL)
+
+
+def _lock_release(fd: int) -> None:
+    """释放单写者锁；失败静默——进程退出时内核亦会随句柄关闭自动释放。"""
     try:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(line)
+        if _IS_WINDOWS:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, LOCK_BYTES)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def _tail_needs_newline(fd: int) -> bool:
+    """锁内检查：文件末字节若缺换行（历史撕裂残行尾巴），新行前须补一个换行。
+
+    空文件、读取失败一律返回 False——宁可按原样追加也不因辅助检查失败丢行。
+    O_APPEND 只约束写入位置，读取仍按当前指针，故 lseek+read 可行。
+    """
+    try:
+        size = os.lseek(fd, 0, os.SEEK_END)
+        if size == 0:
+            return False
+        os.lseek(fd, size - 1, os.SEEK_SET)
+        return os.read(fd, 1) != b"\n"
+    except OSError:
+        return False
+
+
+def _append_line(path: str, data: bytes) -> None:
+    """FA-6 加固后的单行追加核心（异常向上抛，由 append_line_safe 兜底）。
+
+    流程：O_APPEND 追加句柄 → 跨进程单写者锁 →（锁内）残尾补换行 →
+    单次 os.write 写整行 → 解锁。data 必须已在调用方完全序列化完毕。
+    """
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | _O_BINARY,
+                 0o644)
+    try:
+        _lock_exclusive(fd)
+        try:
+            if _tail_needs_newline(fd):
+                os.write(fd, b"\n")
+            total = len(data)
+            written = os.write(fd, data)
+            while written < total:
+                # 短写兜底（磁盘满/信号中断等极罕见）：锁内续写不会交错
+                written += os.write(fd, data[written:])
+        finally:
+            _lock_release(fd)
     finally:
         os.close(fd)
+
+
+def append_line_safe(path: str, line: str) -> bool:
+    """fail-safe 对外写入口：任何异常吞掉（stderr 留痕），绝不抛出。
+
+    hooks 失败不能弄崩用户会话——这是 K9 契约的 fail-safe 硬约束。
+    返回 True=写入成功；False=静默失败。
+    """
+    try:
+        _append_line(path, line.encode("utf-8"))
+        return True
+    except Exception as exc:  # fail-safe 必须吞掉一切异常
         try:
-            os.remove(lock_path)
-        except OSError:
+            print("audit_logger: append failed (ignored): %r" % (exc,),
+                  file=sys.stderr)
+        except Exception:
             pass
+        return False
 
 
 def _dumps(value) -> str:
@@ -217,8 +313,9 @@ def main() -> None:
 
         run_dir = os.path.join(root, ".workflow", "runs", batch)
         os.makedirs(run_dir, exist_ok=True)
-        _atomic_append(os.path.join(run_dir, "00_hooks_audit.jsonl"),
-                       json.dumps(record, ensure_ascii=False) + "\n")
+        # FA-6：整行已在此完全序列化，append_line_safe 内单次 os.write 落盘
+        append_line_safe(os.path.join(run_dir, "00_hooks_audit.jsonl"),
+                         json.dumps(record, ensure_ascii=False) + "\n")
     except Exception:
         # 审计失败也绝不阻断业务流程
         pass
