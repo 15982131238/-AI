@@ -13,6 +13,10 @@ Fail-Closed（红线 7）：import 本模块即执行配置校验，缺关键环
 - ``POST /v1/responses``：responses 形态入口（蜀道云控 DeepSeek Flash 当前形态）；
 - ``GET  /healthz``：存活探针（只回显非敏感字段，绝不回显 API Key / 上游地址）。
 
+Phase 1B 追加挂载（分支 D · 契约 C8；**不改动上方 proxy 行为**）：
+- ``/api/v1/kb/pdf/*``：知识库 PDF 流水线路由（按页路由决策 / 结构保护分块）；
+- ``/api/v1/kb/sse/*``：知识库 SSE 实时同步路由（事件订阅 / 存活探针）。
+
 请求形态与上游 Profile 不一致时一律 400 Fail-Closed，杜绝错误形态直达上游；
 跨协议形态自动转换留 Phase 1C 按上游实测文档实现。
 """
@@ -134,6 +138,24 @@ def create_app(
         await proxy.aclose()
 
     app = FastAPI(title="jty-model-proxy", version="0.1.0", lifespan=lifespan)
+
+    # -----------------------------------------------------------------------
+    # Phase 1B 知识库路由挂载（分支 D · 契约 C8）
+    #
+    # Fail-Closed（红线 7）：router 导入失败**必须**让 create_app() 失败——
+    # 双导入模式（包内 / 平铺）之外的任何异常一律向上抛出，绝不 try/except
+    # 后静默跳过挂载（静默跳过会让"路由已挂载"的假象掩盖真实缺陷）。
+    # 挂载点固定在 ``app = FastAPI(...)`` 之后，不改动上方 proxy 行为。
+    # -----------------------------------------------------------------------
+    try:
+        from .routers.pdf_pipeline import router as pdf_pipeline_router
+        from .routers.kb_sync import router as kb_sync_router
+    except ImportError:  # 平铺导入（sys.path.insert(0, 'jty-extensions/app')）
+        from routers.pdf_pipeline import router as pdf_pipeline_router
+        from routers.kb_sync import router as kb_sync_router
+
+    app.include_router(pdf_pipeline_router)
+    app.include_router(kb_sync_router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

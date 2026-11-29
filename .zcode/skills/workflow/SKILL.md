@@ -15,7 +15,12 @@ description: 交勘院智汇交通AI平台多智能体闭环总控技能。仅�
 3. 读 `docs/交通院企业AI平台实施方案.md` 中与任务相关的章节（该文件极长，用 Grep 定位章节再局部读取）。
 4. `git status` + `git log --oneline -5` + 目录树，确认仓库干净、无未合并遗留分支。
 5. 工具链预检必须以与验收命令表逐字相同的命令形态执行（含裸入口/`python -m` 差异），并记录 `which -a <cmd>` 全部候选。
-6. **门禁环境口径（本机 MCode 运行时强制）**：MCode 会给每个 shell 注入 `PYTHONIOENCODING=utf-8:surrogateescape`（Process 级），子进程因此写 UTF-8，而 `subprocess.run(text=True)` 按 locale（cp936）解码 → 解码崩溃。**所有 pytest 验收命令必须写成 `set PYTHONUTF8=1 && python -m pytest ...`（Windows）或 `PYTHONUTF8=1 python -m pytest ...`（POSIX）**，使父子进程编码一致、门禁在任何环境下结果一致。严禁用「本机当时通过」代替「可复现通过」。
+6. **门禁环境口径（本机 MCode 运行时强制）**：MCode 会给每个 shell 注入 `PYTHONIOENCODING=utf-8:surrogateescape`（Process 级），子进程因此写 UTF-8，而 `subprocess.run(text=True)` 按 locale（cp936）解码 → 解码崩溃。**所有 pytest 验收命令必须显式统一编码环境**，三种写法任选其一（注意 cmd 的 `set` 尾随空格陷阱，必须用带引号形式）：
+   - cmd：`set "PYTHONUTF8=1" && python -m pytest ...`
+   - PowerShell：`$env:PYTHONUTF8='1'; python -m pytest ...`
+   - POSIX：`PYTHONUTF8=1 python -m pytest ...`
+
+   严禁用「本机当时通过」代替「可复现通过」。
 
 ## 0.1 本机运行时适配（MiniMax Code）
 
@@ -33,7 +38,7 @@ description: 交勘院智汇交通AI平台多智能体闭环总控技能。仅�
 
 - **并行度**：同一条消息内并列发出多个 `task` 调用，分支数控制在 2~6。
 - **子 Agent 不得再派子 Agent**；子 Agent 只产出 Worktree 内 `_branch_products/` 产物与该 Worktree 的代码改动。
-- **角色提示词单一真源**：`.zcode/agents/<role>.md`（入库）；MCode Agent 定义在 `C:/Users/Administrator/.minimax/agents/<role>/agent.md`，两者正文必须一致，由 `scripts/workflow_sync_check.py` 确定性门禁校验（漂移即 exit 1）。
+- **角色提示词单一真源**：`.zcode/agents/<role>.md`（入库）；MCode Agent 定义在 `C:/Users/Administrator/.minimax/agents/<role>/agent.md`，两者正文必须一致，由 `scripts/workflow_sync.py --check --strict` 确定性门禁校验（漂移即 exit 1）。
 - **技能可发现性**：本 SKILL.md 同步投影到 `<项目根>/.minimax/skills/workflow/SKILL.md`（项目级）与 `C:/Users/Administrator/.minimax/skills/workflow/SKILL.md`（用户级），保证 `/workflow` 在任何会话可触发。
 
 ## 0.2 Hooks 机器账本（配置位置与开工自检）
@@ -66,6 +71,14 @@ description: 交勘院智汇交通AI平台多智能体闭环总控技能。仅�
 - 验收命令表必须包含与 CI 门禁一一对应的入口命令（gitleaks/bandit/pytest，及后续新增门禁），任何门禁入口不得仅存在于 CI 配置而缺席于验收命令表。
 - 拆解原则：按目录/模块边界切分，不按逻辑层切分；接口契约宁细勿粗；有依赖的串行任务合并为一个分支。
 - `00_plan.md` 必须包含：问题调查记录、拆解理由、每分支范围与边界、接口契约表、验收命令表、风险与假设。
+- **白名单必须与验收命令交叉核对**：§2 分支白名单必须覆盖 §4 该分支**全部验收命令的必需产物**（含验收脚本本身）。
+  凡「验收命令要跑、但产物不在白名单内」的，**必须在 §2 显式补登记**，否则执行员将被迫在白名单外建文件（Phase 1B 实例：`scripts/assert_kb_drawer_ui.py`，评审 P2-3 / 对齐 W2）。
+
+## 3.5 真源修改提交纪律（批次中途不得留 WIP）
+
+- 本仓的**真源**（`.minimax/skills/workflow/SKILL.md`、`.zcode/agents/*.md`、`.minimax/hooks.json`）一旦被修改，**必须立即提交**，并**推进所有已派发分支的基线**。
+- **禁止**在批次中途留下未提交的真源 WIP：已派发分支的验证对象会随之**静默漂移**，表现为下游分支门禁莫名失败（Phase 1B 实例：分支 D 的 `workflow_sync --check --strict` 因总控手册未提交而退出码 1，责任面在总控，不在分支）。
+- 提交真源后，必须在 `00_plan.md` §8 裁决表**追加一行**说明「漂移已闭环」，并注明被推进的分支与基线提交号。
 
 ## 3. 建 Worktree 隔离（Step 3，本环境由总控显式执行）
 
@@ -95,7 +108,29 @@ git worktree add .workflow/worktrees/branch-<批次短名>-<分支名> -b branch
 ① **白名单模板固定包含**：`tests/fixtures/synthetic_*` 与仓库级工程文件（`.gitattributes` / `.editorconfig` 等，按需）。缺项即视为派单缺陷。
 ② **既有测试基线数必须实测**：以基线提交实测收集数为准（`git show <基线commit> --stat` → 在基线上跑 `pytest --collect-only -q` 计数），**禁止沿用全集预估或拍脑袋数字**；并注明「新分支合入后全集数字会变」。
 ③ **SQL / 正则 / 文本断言类命令**：进入派单验收命令表前，必须先在合成样例上冒烟验证「不跨注释、不跨语句命中」；冒烟未过不得进表（Phase 0 CMD7 误报与 Phase 1A 验收员 MISMATCH 的共同根因）。
-④ **所有 pytest 类验收命令必须带 `PYTHONUTF8=1` 前缀**（见 §0 第 6 条）。派单表里出现裸 `python -m pytest` 即视为派单缺陷——它在本机 MCode 运行时下会因编码错配假失败（Phase 1A 的 113 passed 在 ZCode 运行时成立、在 MCode 下不可复现，即此类缺陷实例）。
+④ **所有 pytest 类验收命令必须带显式编码环境前缀** `PYTHONUTF8=1`（见 §0 第 6 条三种写法）。派单表里出现裸 `python -m pytest` 即视为派单缺陷——它在本机 MCode 运行时下会因编码错配假失败（Phase 1A 的 113 passed 在 ZCode 运行时成立、在 MCode 下不可复现，即此类缺陷实例）。
+⑤ **派单命令必须逐条「先实跑一次取真实退出码」再落盘**。禁止凭工具文档或直觉书写参数形态（Phase 1B 反例：`phase0_audit.py --repo-root .` 不被支持，实测退出码 3）。
+   派单表中的每条命令必须附带：**期望退出码 + 形态自检结论（已实跑/未实跑）**。未实跑的一律标注 `[待实跑]`，不得直接下发。
+⑥ **命令形态以「实跑一次」为准，不以「脚本名 + 猜测参数」为准**。`--help` 口径必须在派单前实跑一次并把**真实参数集**写进命令表。
+   已知口径（Phase 1B 实测）：`scripts/phase0_audit.py` 的真实参数集为 `--source-dir/--openapi/--env-example/--json/--strict`；**`--repo-root` 不被支持（退出码 3）**。仓库级门禁的推荐实跑形态为 `python scripts/phase0_audit.py --env-example deploy/.env.example --strict`。
+⑦ **红门扫描域必须显式声明排除项**：像「禁 MinerU/PyMuPDF/fitz/jina-ocr」这类**禁令词**，在 `CLAUDE.md` / `AGENTS.md` / `docs/**` / `.zcode/agents/*.md` 中**必然以「禁令原文」形式存在**——写「全仓 grep」在字面上**不可满足**。
+   正确写法：「扫描**代码 + 配置**范围，显式排除 `<文档目录>/<治理文件>`」，并**同时给出非空转 canary**（植入合成违禁名时红门必须报错）。
+
+### 4.2 集成层命令表必须覆盖「全部门禁入口」
+
+- 集成层命令表**不得**只覆盖「本批新增了什么」，必须以**仓库现有 CI 入口为准反查**：
+  ① `.pre-commit-config.yaml` 中的**全部 hook**（须含 `check-yaml` / `check-toml` / `check-added-large-files --maxkb=2048`）；
+  ② `.github/workflows/*.yml` 中的**全部 job**；
+  ③ 各分支交付的**红线断言脚本**（须含 `scripts/assert_kb_drawer_ui.py`）。
+- 任一入口未被反查到的，**在集成层补跑等价命令并显式标注「总控表外补充」**。
+
+### 4.3 门禁环境规格块（每批必须随命令表下发）
+
+每条门禁命令必须同时给出：
+1. **工具版本**：bandit **1.7.4**（宪法锁定；本机若为其它版本须在报告中标注并复跑对照）、gitleaks **v8.30.1**；
+2. **调用形态**：`gitleaks` 不保证在会话 PATH 中，**一律写绝对路径** `C:\Users\Administrator\tools\gitleaks\gitleaks.exe`；
+3. **环境变量形态**：`set "PYTHONUTF8=1" &&`（**必须带引号**；不带引号时 cmd 会把尾随空格计入值，CPython 报 `invalid PYTHONUTF8 environment variable value`）；**清除**变量用 `set "VAR="`（带引号），**不得**用 `set VAR=`；
+4. **退出码取法**：重定向后直测 `$LASTEXITCODE`，**严禁**经管道取 `$?`。
 
 多个分支并行派发（同一消息多个 `task` 调用）。
 
@@ -107,21 +142,51 @@ git worktree add .workflow/worktrees/branch-<批次短名>-<分支名> -b branch
 - 不合格：报告必须标注错误类型 `[代码问题]/[设计问题]/[需求问题]/[环境问题]` + 标准化错误指纹（报错首行+关键行），打回执行员重做。
 - 重试规则：单分支最多 3 次 attempt；**连续 2 次错误指纹完全一致 → 立即冻结执行员，改派 escalation-solver（高档模型）接管**；高阶攻坚员仍失败 → **熔断**：生成 `05_final/handoff_for_human.md`（报错日志、复现命令、外部模型求助摘要），停止该分支，向用户报告，绝不死循环。
 
+### 5.1 门禁命令形态铁律（Phase 1B 验收员实测抓出的**总控派单缺陷**，现固化为规则）
+
+- **`gitleaks dir` 只接受一个路径参数**。写成 `gitleaks dir <路径A> <路径B>` 时，第二个参数被**静默忽略**，实际扫描的是 **cwd**（不是所给路径）——当时因 cwd 恰为仓库根才「侥幸」全量覆盖，属**隐性覆盖缺口**。
+  正确形态二选一：
+  - 扫整个仓库：`cd <仓库根> && gitleaks dir --redact --config .gitleaks.toml .`
+  - 扫指定目录：`cd <仓库根> && gitleaks dir --redact --config .gitleaks.toml <单个路径>`
+  **派单写多路径 = 派单缺陷**，验收员有权判 `[设计问题]` 打回命令设计方（总控）。
+- `gitleaks git` 只扫**已提交历史**；分支未入库的新文件必须另跑 `gitleaks dir` 口径，两条都要进验收命令表。
+- 门禁「0 检出」必须**证明覆盖范围**：记录工具实际扫描的字节数/文件数；字节数明显小于目录体量即判覆盖不足，**不得凭 0 直接放行**。
+- 门禁「非空转」必须**正向对照**：注入一个必然命中的样本，确认门禁真的退出非 0，证明这条断言/门禁不是恒真。
+- 同一命令形态被本地安全策略拦截时（如同命令内 cd + 写文件），可改用绝对路径 / `git -C` / `.cmd` 封装等价执行；**判据是"命令是否真实执行并得到真实退出码"，不是"用了哪种 cd 写法"**——但**严禁**借改写降低覆盖口径。
+
+### 5.1.1 gitleaks dir 单路径形态与覆盖度证明（Phase 1B 终审升级）
+
+- `gitleaks dir` **只接受一个路径参数**。写成 `gitleaks dir <路径A> <路径B>` 时，**第二个参数被静默忽略，实际扫描的是 cwd**（Phase 1B 实测：双路径形态仅扫 28,217 B，而 `jty-extensions` / `tests` 单路径分别为 166,011 B / 571,266 B）。
+- **禁止**在派单中使用多路径形态。扫全仓用 `gitleaks dir --redact --config .gitleaks.toml .`（cwd = 仓库根）；扫指定目录用 `... <单个路径>`。
+- **每条 `gitleaks dir` 验收命令必须记录工具自报的扫描字节数**，并与「该路径实际体量」比对。**「0 检出」不等于「覆盖到位」**——字节数异常偏小即判定覆盖缺口。
+- 派单若写多路径 = **派单缺陷**，验收员可判 `[设计问题]` 并**打回命令设计方（总控）**。
+
 ## 6. 单分支闭环（Step 6）
 
 验收合格后，由总控在 Worktree 内执行提交（这是唯一允许总控跑的"写"类 git 命令）：
 
 ```bash
-cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit -m "<批次号>: <分支名> <一句话>"
+cd .workflow/worktrees/<分支> && git add -A && git diff --cached --name-only && git commit -m "<批次号>: <分支名> <一句话>"
 ```
 
-然后把 `_branch_products/` 全部产物拷贝归档到主仓 `.workflow/runs/<批次号>/01_branches/<分支名>/`。
+- `_branch_products/` 已由仓库根 `.gitignore` 排除，**不要**再写 `git add -A ':!_branch_products'`——该排除语法在部分 git 版本下不被支持（本机实测报 `Unimplemented pathspec magic`），且属于给新人的误导性命令。
+- 提交前必须打印 `git diff --cached --name-only` 逐条核对：**清单必须全部落在该分支白名单内**；出现白名单外文件即停止提交，先处理越界。
+- 提交后确认 `git status --short` 零输出（工作区 clean）。
+- **派单后基线一致性检查**：每次修改真源并提交后，对**所有在途分支**执行一次 `git -C <worktree> log -1` 与 `git merge-base` 比对，确认基线未被静默改动；发现漂移必须**主动通知该分支执行员**并记录。
 
 ## 7. 集成（Step 7）→ `task(agent_name="integrator")`
 
 - 集成汇总员收集全部分支的接口契约与前提假设，产出 `02_summary/alignment_report.md`（字段/路由/假设冲突对齐）。
 - 在主仓创建 `integrate/<批次号>` 分支，依次 merge 各分支，冲突与解决记录写 `03_integration/merge_log.txt`。
 - 跑全量回归测试，真实输出落 `03_integration/full_test_raw.log`；失败则定位归因、精准打回对应分支（回到 Step 5 规则）。
+
+## 7.5 总控自审清单（每批收尾前逐条打勾）
+
+- [ ] §8 裁决表**只增不改**：被后续批次推翻的旧结论**保留原行**并在新行标注「被 X 批次推翻」。
+- [ ] 每条裁决都写明**责任面**（总控 / 分支 X / 环境），并附「依据」列。
+- [ ] **自己派单的命令被验收员判为设计缺陷时，接受打回并固化进手册**（Phase 1B 正例：J14 接受验收员对派单方的打回，固化为 §5.1 铁律）。
+- [ ] 打回分支时**限定修复落点**（Phase 1B 正例：J17 明确「只能改 `tests/conftest.py`，严禁改分支 C 的 `tests/test_kb_sse.py`」）。
+- [ ] §6 分层口径中的**运行时指标逐条登记首个真实验证点**，不许含糊放行（Phase 1B 正例：J11/J12/J13）。
 
 ## 8. 评审与终审（Step 8）→ code-reviewer → final-auditor（均只读、高档模型）
 
@@ -133,7 +198,7 @@ cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit
 - 向用户汇报：批次总览 + final_audit 结论 + member_optimization 摘要。
 - **等待用户确认后**：本地 `gitleaks git -v --redact .`（0 检出）→ merge `integrate/<批次号>` 到 main → 用户自行推送 GitHub。
 - 清理：`git worktree remove` 全部 Worktree、删除远期分支、**清空 `.workflow/CURRENT_BATCH`**（否则账本闸门失效，批次账本会被后续无关会话污染）。
-- 若 final-auditor 给出优化建议，提醒用户修订对应 `.zcode/agents/*.md` 后再进下一批次。
+- 若 final-auditor 给出优化建议，**必须落实**到对应 `.zcode/agents/*.md`（终审给出的是可粘贴增量块），再进下一批次。
 
 ## 9.5 总控环境纪律
 
@@ -151,11 +216,12 @@ cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit
 | 分支执行员 branch-executor | .zcode/agents/branch-executor.md | branch-executor | `minimax/MiniMax-M3.1-Flash` effort=medium（快、省） |
 | 分支验收员 branch-verifier | .zcode/agents/branch-verifier.md | branch-verifier | `minimax/MiniMax-M3.1-Flash` effort=medium（只读工具） |
 | 集成汇总员 integrator | .zcode/agents/integrator.md | integrator | `minimax/MiniMax-M3.1-Flash` effort=medium |
-| 高阶攻坚员 escalation-solver | .zcode/agents/escalation-solver.md | escalation-solver | `minimax/MiniMax-M3` effort=max（高档） |
-| 代码评审员 code-reviewer | .zcode/agents/code-reviewer.md | code-reviewer | `minimax/MiniMax-M3` effort=max（只读工具） |
-| 终审与审计员 final-auditor | .zcode/agents/final-auditor.md | final-auditor | `minimax/MiniMax-M3` effort=max（只读工具） |
+| 高阶攻坚员 escalation-solver | .zcode/agents/escalation-solver.md | escalation-solver | `minimax/MiniMax-M3`（高档，M3 无 effort 档位） |
+| 代码评审员 code-reviewer | .zcode/agents/code-reviewer.md | code-reviewer | `minimax/MiniMax-M3`（只读工具） |
+| 终审与审计员 final-auditor | .zcode/agents/final-auditor.md | final-auditor | `minimax/MiniMax-M3`（只读工具） |
 
 **模型键约束**：MCode 只认 `<provider>/<model>` 形态的目录键（如 `minimax/MiniMax-M3.1-Flash`）。旧 ZCode 运行时的 `account:zai-individual-coding-plan/GLM-5.3-Flash$high` 一类键在本运行时**不在目录内**，会导致派单直接失败（`Model ... is unavailable in the current catalog`）。改模型键后必须重跑 `python scripts/workflow_sync.py --sync` 投影到 MCode Agent 目录。
+**effort 约束**：`effort` 档位仅 **M3.1-Flash** 支持（`Invalid model thinking.effort`）；**M3 不接受 effort 声明**，高档角色只能声明 `model: minimax/MiniMax-M3` 而不得写 `effort:`。
 
 ## 11. 总控禁止事项（违反即失败）
 
@@ -168,4 +234,5 @@ cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit
 - 严禁让子 Agent 直接改主仓工作区（除其指定 Worktree 内）；子 Agent 产物一律回收进 `_branch_products/` 再归档。
 - 严禁把 Hooks 账本缺位直接当作成员造假证据：须先按 `[环境问题]` 定性并降级为「日记 + 验收日志交叉核对」口径（Phase 0 / Phase 1A 先例）。
 - 严禁在未执行 §0.2 开工自检的情况下宣称「账本已落盘」。
+- 严禁在批次中途留下未提交的真源 WIP（见 §3.5）。
 - 会话开工自检 Hooks 账本：确认 `.workflow/runs/<批次>/00_hooks_audit.jsonl` 在本会话真实落盘；缺位即按 [环境问题] 处置（诊断 hooks 配置），并在 00_plan 记录机器账本可信度口径（对照 Phase 0/1A 先例：日记+验收日志交叉核对从严标注）。

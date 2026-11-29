@@ -1,0 +1,115 @@
+{
+  "synthetic": true,
+  "notice": "Synthetic 合成数据：本文件为 100% 合成的 PDF 页特征样本，仅用于 pdf_pipeline 路由决策层与结构保护分块的单元测试；不含任何真实工程 PDF、真实业务库数据或敏感信息（CLAUDE.md 红线 7）。所有正文均为占位文本，禁止回填真实资料。",
+  "schema_version": "2026.11",
+  "generator": "branch-1b-pdfpipe / branch A (synthetic hand-authored fixture)",
+  "pages": [
+    {
+      "page_index": 0,
+      "expected_kind": "DIGITAL",
+      "width": 1240,
+      "height": 1754,
+      "char_count": 3210,
+      "text_layer_ratio": 0.98,
+      "sample_text": "合成样本第一页：原生文本层充分的数字页示例文本。"
+    },
+    {
+      "page_index": 1,
+      "expected_kind": "DIGITAL",
+      "width": 1240,
+      "height": 1754,
+      "char_count": 1850,
+      "text_layer_ratio": 0.72,
+      "sample_text": "合成样本第二页：文本层仍然充分的数字页示例文本。"
+    },
+    {
+      "page_index": 2,
+      "expected_kind": "DIGITAL",
+      "width": 1240,
+      "height": 1754,
+      "char_count": 960,
+      "text_layer_ratio": 0.5,
+      "sample_text": "合成样本第三页：恰好落在数字页阈值边界上的样本。"
+    },
+    {
+      "page_index": 3,
+      "expected_kind": "LAYOUT",
+      "width": 1754,
+      "height": 1240,
+      "char_count": 640,
+      "text_layer_ratio": 0.22,
+      "sample_text": "合成样本第四页：多栏混排且表格结构复杂的版面页示例。"
+    },
+    {
+      "page_index": 4,
+      "expected_kind": "LAYOUT",
+      "width": 1240,
+      "height": 1754,
+      "char_count": 40,
+      "text_layer_ratio": 0.08,
+      "sample_text": "合成样本第五页：字符数恰好落在版面页阈值边界上的样本。"
+    },
+    {
+      "page_index": 5,
+      "expected_kind": "LAYOUT",
+      "width": 1240,
+      "height": 1754,
+      "char_count": 118,
+      "text_layer_ratio": 0.03,
+      "sample_text": "合成样本第六页：文本层稀薄但存在可识别文字的版面页示例。"
+    },
+    {
+      "page_index": 6,
+      "expected_kind": "SCANNED",
+      "width": 1240,
+      "height": 1754,
+      "char_count": 39,
+      "text_layer_ratio": 0.02,
+      "sample_text": "合成样本第七页：字符数低于版面页阈值下限的近似扫描页示例。"
+    },
+    {
+      "page_index": 7,
+      "expected_kind": "SCANNED",
+      "width": 1240,
+      "height": 1754,
+      "char_count": 0,
+      "text_layer_ratio": 0.0,
+      "sample_text": "合成样本第八页：完全没有文本层的纯扫描页示例。"
+    },
+    {
+      "page_index": 8,
+      "expected_kind": "SCANNED",
+      "width": 2480,
+      "height": 3508,
+      "char_count": 3,
+      "text_layer_ratio": 0.001,
+      "sample_text": "合成样本第九页：高分辨率扫描页，仅残留极少字符。"
+    }
+  ],
+  "structure_blocks": [
+    {
+      "block_type": "heading",
+      "text": "合成标题块：第一章",
+      "bbox": [80, 40, 920, 110],
+      "page_index": 0
+    },
+    {
+      "block_type": "paragraph",
+      "text": "合成段落块第一段。合成段落块第一段。合成段落块第一段。",
+      "bbox": [80, 130, 920, 260],
+      "page_index": 0
+    },
+    {
+      "block_type": "table",
+      "text": "合成表格块：表头一 | 表头二\n行一 | 行二\n行三 | 行四",
+      "bbox": [80, 280, 920, 520],
+      "page_index": 0
+    },
+    {
+      "block_type": "caption",
+      "text": "合成图表题注块。",
+      "bbox": [80, 540, 920, 580],
+      "page_index": 0
+    }
+  ]
+}

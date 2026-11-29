@@ -34,10 +34,13 @@ tags = ["jty", "shudao", "bisheng", "secret", "phase0"]
 # 全局允许清单（红线 7 / 第 5 节）：
 #   - .env.example：纯占位符示例文件，允许出现在仓库
 #   - tests/fixtures/synthetic_*：脱敏合成测试数据（含其子目录）
+#   - .workflow/：批次运行产物与 worktree 工作区目录，属流程元数据非源码，
+#     其内的历史命中不作为本仓源码密钥（批次 20261129-1230-phase1b D-4）
 # ---------------------------------------------------------------------------
 [allowlist]
-description = "纯占位符示例文件与脱敏合成测试数据（CLAUDE.md 红线 7）"
+description = "纯占位符示例文件、脱敏合成测试数据与 .workflow 流程元数据（CLAUDE.md 红线 7）"
 paths = [
   '''(^|/)\.env\.example$''',
   '''(^|/)tests/fixtures/synthetic_''',
+  '''^\.workflow/''',
 ]
