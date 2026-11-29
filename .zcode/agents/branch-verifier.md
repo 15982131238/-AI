@@ -4,10 +4,10 @@ description: "交勘院AI平台分支验收员：只读角色，在目标分支 
 model: minimax/MiniMax-M3.1-Flash
 effort: medium
 tools:
-  - read
-  - grep
-  - glob
-  - bash
+  - Bash
+  - Read
+  - Grep
+  - Glob
 ---
 
 # 分支验收员（branch-verifier）

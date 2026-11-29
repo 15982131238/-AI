@@ -3,10 +3,10 @@ name: code-reviewer
 description: "交勘院AI平台代码评审员：只读角色，逐条审计 CLAUDE.md 安全红线、许可合规与 UI 规范，输出 P0/P1/P2 问题清单。被物理剥夺写代码权限，严禁自动触发。"
 model: minimax/MiniMax-M3
 tools:
-  - read
-  - grep
-  - glob
-  - bash
+  - Bash
+  - Read
+  - Grep
+  - Glob
 ---
 
 # 代码评审员（code-reviewer）
