@@ -1,0 +1,321 @@
+# -*- coding: utf-8 -*-
+"""sql_security_gate —— 确定性 sqlglot AST 安全门禁（Phase 1C · 分支 A · 契约 K1）。
+
+任何模型生成或人写的候选 SQL 一律视作**不可信输入**（红线 6）：解析为抽象语法树后
+按 Fail-Closed 策略逐条核验，任何一条规则命中即整体拒绝（``ok=False`` 且
+``safe_sql=None``），绝不"只报警告放行"。全部规则逐字对齐
+``docs/交通院企业AI平台实施方案.md`` §6.2 的权威参考实现，并在 sqlglot 30.35.0
+实测锁定版本下验证（冒烟证据见批次日记）。
+
+核验规则（顺序即执行顺序，全部通过后才进入改写阶段）：
+1. 单语句：``sqlglot.parse`` 恰好产出 1 条语句；解析失败即拒（E_PARSE）。
+2. 只读根：仅 ``Select`` / ``Union`` / ``Intersect`` / ``Except``（E_NON_SELECT_ROOT）。
+3. 全树写节点拦截：Insert/Update/Delete/Drop/Create/Alter/Merge/Command/Into/
+   Lock/Commit/Rollback/Transaction/Copy/LoadData/Grant/Revoke（含 CTE 内隐藏写，
+   E_WRITE_NODE）。
+4. NATURAL JOIN 全树拦截（E_NATURAL_JOIN）。
+5. 全作用域禁 ``SELECT *`` / ``t.*``（仅豁免 ``COUNT(*)``，E_SELECT_STAR）。
+6. 物理表白名单（剔除 CTE 别名后校验全部 ``exp.Table``，E_UNAUTHORIZED_TABLE）。
+7. PII 列黑名单（全作用域全部 ``exp.Column``，E_PII_COLUMN）。
+8. 危险函数拦截（覆盖内置 ``exp.Func`` 与未识别 ``exp.Anonymous``，
+   E_DANGEROUS_FUNC）。
+
+通过后的改写（按方言重新编译，仅输出 AST 编译产物）：
+9. RLS 部门行级原位改写：对带 ``rls_dept_column`` 的受控表原位替换为派生子查询
+   ``(SELECT * FROM view WHERE dept_id IN (...)) AS alias``；``allowed_dept_ids=None``
+   为院级视野豁免；空列表 → 拒绝（E_EMPTY_DEPT_SCOPE）。
+10. 强制 LIMIT ≤ ``max_limit``：已有更小 LIMIT 保留，缺失或更大则收紧。
+
+violation 消息形态统一为 ``"E_XXX: 中文原因"``，前缀码供测试与前端做集合内断言
+（消息正文仅用于人读，不作为断言依据）。
+
+红线对应：
+- 红线 6（问数与审计）：本文件是 AST 门禁的唯一定位点；
+- 10 秒查询超时与 256KiB 响应封顶属执行通道职责（部署期联调项 R4），不在本层。
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+
+# ---------------------------------------------------------------------------
+# 违规码（稳定前缀，供测试/前端做集合内断言；正文中文仅人读）
+# ---------------------------------------------------------------------------
+CODE_PARSE = "E_PARSE"
+CODE_MULTI_STATEMENT = "E_MULTI_STATEMENT"
+CODE_NON_SELECT_ROOT = "E_NON_SELECT_ROOT"
+CODE_WRITE_NODE = "E_WRITE_NODE"
+CODE_NATURAL_JOIN = "E_NATURAL_JOIN"
+CODE_SELECT_STAR = "E_SELECT_STAR"
+CODE_UNAUTHORIZED_TABLE = "E_UNAUTHORIZED_TABLE"
+CODE_PII_COLUMN = "E_PII_COLUMN"
+CODE_DANGEROUS_FUNC = "E_DANGEROUS_FUNC"
+CODE_EMPTY_DEPT_SCOPE = "E_EMPTY_DEPT_SCOPE"
+
+# ---------------------------------------------------------------------------
+# 禁止的写 / DDL / 锁 / 事务节点（派单 K1 逐字清单；属性缺失时自动跳过，
+# 保证跨 sqlglot 小版本的前向兼容）
+# ---------------------------------------------------------------------------
+_FORBIDDEN_NODE_NAMES: tuple[str, ...] = (
+    "Insert", "Update", "Delete", "Drop", "Create", "Alter", "Merge",
+    "Command", "Into", "Lock", "Commit", "Rollback", "Transaction",
+    "Copy", "LoadData", "Grant", "Revoke",
+)
+FORBIDDEN_NODE_TYPES: tuple[type, ...] = tuple(
+    cls for name in _FORBIDDEN_NODE_NAMES if (cls := getattr(exp, name, None)) is not None
+)
+
+# ---------------------------------------------------------------------------
+# 危险函数黑名单（派单 K1 逐字清单；比对一律 lower + 去引号）
+# ---------------------------------------------------------------------------
+DANGEROUS_FUNCTIONS: frozenset[str] = frozenset(
+    {
+        "sleep", "benchmark", "load_file", "utl_file", "pg_read_file",
+        "pg_ls_dir", "query_to_xml", "dblink", "xp_cmdshell", "sys_eval",
+        "exec", "execute", "extractvalue", "updatexml",
+    }
+)
+
+#: 只读查询允许的根节点类型（Select / 集合查询；getattr 防旧版本缺属性）
+_ALLOWED_ROOT_NAMES: tuple[str, ...] = ("Select", "Union", "Intersect", "Except")
+_ALLOWED_ROOT_TYPES: tuple[type, ...] = tuple(
+    cls for name in _ALLOWED_ROOT_NAMES if (cls := getattr(exp, name, None)) is not None
+)
+
+#: 函数名清洗：sqlglot 对带引号/反引号的函数名可能保留包裹符，比对前剥掉
+_FN_NAME_STRIP_CHARS = "`\"'[] "
+
+#: 危险函数调用的词法预扫形态：标识符（含点分链）后紧跟 "("。
+#: 背景（sqlglot 30.35.0 实测）：``UTL_FILE.FOO(...)`` 这类包限定调用在 AST 的
+#: ``Anonymous.name`` 中只保留末段（"FOO"），包前缀被丢弃，AST 层比对会漏拦
+#: 黑名单首段（如 utl_file）。本预扫在**原始文本**上补一层保守词法探测。
+_CALL_PATTERN = re.compile(r"([A-Za-z_][A-Za-z0-9_$]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_$]*)*)\s*\(")
+#: 预扫前剥掉的包裹符（反引号 / 方括号 / 引号；剥除后字符串字面量内容也会
+#: 进入扫描——保守方向：宁可误杀注释或字符串中的"函数调用样文本"）
+_WRAP_CHARS = "`\"'[]"
+
+
+def _lexically_flagged_call_segments(raw_sql: str) -> set[str]:
+    """词法预扫：返回原始文本中全部"函数调用头"的标识符段（lower、去包裹符）。
+
+    误报面（保守方向，可接受）：字符串字面量 / 注释中出现 ``sleep(...)`` 形态的
+    文本也会命中——安全门禁宁可误杀；本仓 golden 样本已核验无此类误伤。
+    """
+    cleaned = raw_sql
+    for ch in _WRAP_CHARS:
+        cleaned = cleaned.replace(ch, " ")
+    flagged: set[str] = set()
+    for match in _CALL_PATTERN.finditer(cleaned):
+        for seg in match.group(1).split("."):
+            seg_norm = seg.strip().lower()
+            if seg_norm:
+                flagged.add(seg_norm)
+    return flagged
+
+
+@dataclass
+class GateResult:
+    """门禁结果（契约 K1）：``ok=False`` 时 ``safe_sql`` 恒为 ``None``。"""
+
+    ok: bool
+    safe_sql: str | None
+    violations: list[str] = field(default_factory=list)
+    referenced_tables: list[str] = field(default_factory=list)
+
+
+def _normalize_func_name(raw: str) -> str:
+    """函数名归一化：去包裹符 + lower（比对黑名单专用）。"""
+    return raw.strip(_FN_NAME_STRIP_CHARS).lower()
+
+
+class SQLSecurityGate:
+    """确定性 sqlglot AST 安全门禁（红线 6；契约 K1）。
+
+    :param dialect: sqlglot 方言名（``mysql`` / ``postgres`` / ``oracle`` 等），
+        决定解析与编译行为；本项目语义口径文件锁定 ``mysql``。
+    :param allowed_tables: 物理视图/表白名单，``{视图名小写: rls 部门列名或 None}``；
+        值为 ``None`` 表示该表参与白名单但**不**参与 RLS 行级改写。
+    :param pii_denylist: PII 列黑名单（大小写不敏感）。
+    :param max_limit: 强制行数上限（红线 6：500）。
+    """
+
+    def __init__(
+        self,
+        dialect: str,
+        allowed_tables: dict[str, str | None],
+        pii_denylist: set[str],
+        max_limit: int = 500,
+    ) -> None:
+        self.dialect = dialect
+        #: 全部键统一小写，比对时也统一小写（大小写不敏感白名单）
+        self.allowed_tables: dict[str, str | None] = {
+            k.lower(): (v.lower() if isinstance(v, str) else v)
+            for k, v in allowed_tables.items()
+        }
+        self.pii_denylist: set[str] = {c.lower() for c in pii_denylist}
+        self.max_limit = int(max_limit)
+
+    # ------------------------------------------------------------------
+    # 主入口
+    # ------------------------------------------------------------------
+    def validate_and_rewrite(
+        self,
+        raw_sql: str,
+        allowed_dept_ids: list[int] | None,
+    ) -> GateResult:
+        """校验并改写一条候选 SQL（Fail-Closed，契约 K1）。
+
+        :param raw_sql: 不可信的候选 SQL 文本。
+        :param allowed_dept_ids: 允许查看的部门 id 列表；``None`` 为院级视野豁免
+            RLS；空列表表示身份无可见部门范围 → 直接拒绝。
+        :return: :class:`GateResult`；拒绝时 ``safe_sql`` 恒为 ``None``。
+        """
+        violations: list[str] = []
+
+        # -- 1) 解析（Fail-Closed：任何解析异常整体拒绝） -------------------
+        try:
+            statements = [
+                s for s in sqlglot.parse(raw_sql, read=self.dialect) if s is not None
+            ]
+        except (SqlglotError, RecursionError) as exc:
+            return GateResult(
+                False,
+                None,
+                [f"{CODE_PARSE}: SQL 语法解析失败: {exc}"],
+                [],
+            )
+
+        # -- 2) 单语句 ------------------------------------------------------
+        if len(statements) != 1:
+            return GateResult(
+                False,
+                None,
+                [f"{CODE_MULTI_STATEMENT}: 仅允许单条查询语句，检测到 {len(statements)} 条"],
+                [],
+            )
+
+        ast = statements[0]
+
+        # -- 3) 只读根节点 --------------------------------------------------
+        if not isinstance(ast, _ALLOWED_ROOT_TYPES):
+            return GateResult(
+                False,
+                None,
+                [
+                    f"{CODE_NON_SELECT_ROOT}: 仅允许只读 SELECT/集合查询，"
+                    f"拒绝 {type(ast).__name__}"
+                ],
+                [],
+            )
+
+        # -- 4) 全树写节点（含 CTE 隐藏写）与 NATURAL JOIN -------------------
+        for node in ast.walk():
+            if isinstance(node, FORBIDDEN_NODE_TYPES):
+                violations.append(
+                    f"{CODE_WRITE_NODE}: 检测到禁止的语法节点: {type(node).__name__}"
+                )
+            if isinstance(node, exp.Join):
+                method = node.args.get("method")
+                if method and "NATURAL" in str(method).upper():
+                    violations.append(f"{CODE_NATURAL_JOIN}: 禁止使用 NATURAL JOIN")
+
+        # -- 5) 全作用域禁 SELECT * / t.*（仅豁免 COUNT(*)）------------------
+        for star in ast.find_all(exp.Star):
+            if not isinstance(star.parent, exp.Count):
+                violations.append(
+                    f"{CODE_SELECT_STAR}: 禁止使用 SELECT *，请显式指定查询字段"
+                )
+
+        # -- 6) 物理表白名单（剔除 CTE 别名）---------------------------------
+        cte_names = {
+            cte.alias_or_name.lower() for cte in ast.find_all(exp.CTE) if cte.alias_or_name
+        }
+        target_table_nodes: list[exp.Table] = []
+        physical_tables: set[str] = set()
+        for tbl in ast.find_all(exp.Table):
+            tname = (tbl.name or "").lower()
+            if not tname or tname in cte_names:
+                continue
+            physical_tables.add(tname)
+            if tname not in self.allowed_tables:
+                violations.append(
+                    f"{CODE_UNAUTHORIZED_TABLE}: 访问未授权数据表/视图: {tbl.name}"
+                )
+            else:
+                target_table_nodes.append(tbl)
+
+        # -- 7) 全作用域 PII 列黑名单 ----------------------------------------
+        for col in ast.find_all(exp.Column):
+            cname = (col.name or "").lower()
+            if cname in self.pii_denylist:
+                violations.append(f"{CODE_PII_COLUMN}: 禁止引用敏感列: {col.name}")
+
+        # -- 8) 危险函数（覆盖内置 Func 与未识别 Anonymous）-------------------
+        #    加固：包限定调用（如 Oracle 风格 UTL_FILE.FOO(...)）在 sqlglot 的
+        #    Anonymous.name 中会丢失包前缀（实测 30.35.0 三方言均只保留末段，
+        #    单节点编译文本亦丢前缀），故补充原始文本词法预扫做逐段比对——
+        #    AST 层函数名与词法层标识符段并集后对黑名单求交，任一命中即拦截
+        #    （偏保守安全方向；逐命中报告，天然去重）。
+        ast_func_names: set[str] = set()
+        for fn in ast.find_all(exp.Func):
+            if isinstance(fn, exp.Anonymous):
+                fname = _normalize_func_name(fn.name or "")
+            else:
+                fname = _normalize_func_name(fn.sql_name())
+            if fname:
+                ast_func_names.add(fname)
+        all_call_names = ast_func_names | _lexically_flagged_call_segments(raw_sql)
+        for fname in sorted(all_call_names & DANGEROUS_FUNCTIONS):
+            violations.append(f"{CODE_DANGEROUS_FUNC}: 检测到禁止调用的危险函数: {fname}")
+
+        if violations:
+            return GateResult(False, None, violations, sorted(physical_tables))
+
+        # ------------------------------------------------------------------
+        # 以下为改写阶段（仅在零违规时执行；输出一律为 AST 按方言重新编译）
+        # ------------------------------------------------------------------
+
+        # -- 9) RLS 部门行级原位改写 ----------------------------------------
+        #    基于预先捕获的节点快照逐一 replace（避免 transform 递归死循环）；
+        #    不采用外层 WHERE 拼接（易被 UNION/子查询/CTE 逃逸）。
+        if allowed_dept_ids is not None:
+            if not allowed_dept_ids:
+                return GateResult(
+                    False,
+                    None,
+                    [f"{CODE_EMPTY_DEPT_SCOPE}: 当前用户未分配可见部门范围"],
+                    sorted(physical_tables),
+                )
+            dept_literals = [exp.Literal.number(int(d)) for d in allowed_dept_ids]
+            for tbl in target_table_nodes:
+                tname = (tbl.name or "").lower()
+                rls_col = self.allowed_tables.get(tname)
+                if not rls_col:
+                    continue  # 白名单值 None：该表不做 RLS（如全局字典类只读视图）
+                alias = tbl.alias or tbl.name
+                scoped = (
+                    exp.select(exp.Star())
+                    .from_(exp.table_(tbl.name, db=tbl.db))
+                    .where(exp.In(this=exp.column(rls_col), expressions=dept_literals))
+                    .subquery(alias=alias)
+                )
+                tbl.replace(scoped)
+
+        # -- 10) 强制 LIMIT ≤ max_limit（已有更小 LIMIT 保留，方言编译）------
+        limit_node = ast.args.get("limit")
+        need_override = True
+        if isinstance(limit_node, exp.Limit) and isinstance(limit_node.expression, exp.Literal):
+            try:
+                if int(limit_node.expression.this) <= self.max_limit:
+                    need_override = False
+            except (TypeError, ValueError):
+                pass  # 非数字字面量一律收紧为 max_limit
+        if need_override:
+            ast.set("limit", exp.Limit(expression=exp.Literal.number(self.max_limit)))
+
+        return GateResult(True, ast.sql(dialect=self.dialect), [], sorted(physical_tables))
