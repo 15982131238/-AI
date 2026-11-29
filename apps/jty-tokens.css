@@ -1,0 +1,29 @@
+/*
+ * apps/jty-tokens.css —— M-7 共享设计令牌（全仓唯一色板真源）
+ *
+ * 依据：
+ *   - CLAUDE.md 第 3 节 UI 硬规则（色板锁定，严禁色板外杂色与花哨卡片）
+ *   - docs/ui-spec.md 第 1 节设计 Token 表
+ *   - 00_plan.md §3-K7 契约（变量名与色值逐字锁定，验收脚本
+ *     scripts/assert_ops_dashboard_ui.py 按同一口径静态校验）
+ *
+ * 消费方式（两处，均为相对路径 @import，由验收脚本断言）：
+ *   - apps/jty-kb-drawer/src/index.css        → @import "../../jty-tokens.css";
+ *   - apps/ops-dashboard-ui/src/index.css     → @import "../../jty-tokens.css";
+ *
+ * 严禁在应用源码中另行 :root 定义同名/同义色值；TS 侧常量（两应用的
+ * src/theme/tokens.ts）必须与本文件逐字对齐，并注明本文件为唯一真源。
+ * 红点/报错（--jty-danger）与同步绿点（--jty-sync-green）仅克制使用。
+ */
+:root {
+  --jty-primary:#155EEF;
+  --jty-primary-hover:#0E49C6;
+  --jty-topbar:#0D3B8E;
+  --jty-canvas:#FFFFFF;
+  --jty-bg-ice:#F4F7FC;
+  --jty-border:#E2E8F0;
+  --jty-text-main:#0F172A;
+  --jty-text-sub:#475569;
+  --jty-danger:#D93025;
+  --jty-sync-green:#1E8E3E;
+}
