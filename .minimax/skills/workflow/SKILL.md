@@ -107,15 +107,29 @@ git worktree add .workflow/worktrees/branch-<批次短名>-<分支名> -b branch
 - 不合格：报告必须标注错误类型 `[代码问题]/[设计问题]/[需求问题]/[环境问题]` + 标准化错误指纹（报错首行+关键行），打回执行员重做。
 - 重试规则：单分支最多 3 次 attempt；**连续 2 次错误指纹完全一致 → 立即冻结执行员，改派 escalation-solver（高档模型）接管**；高阶攻坚员仍失败 → **熔断**：生成 `05_final/handoff_for_human.md`（报错日志、复现命令、外部模型求助摘要），停止该分支，向用户报告，绝不死循环。
 
+### 5.1 门禁命令形态铁律（Phase 1B 验收员实测抓出的**总控派单缺陷**，现固化为规则）
+
+- **`gitleaks dir` 只接受一个路径参数**。写成 `gitleaks dir <路径A> <路径B>` 时，第二个参数被**静默忽略**，实际扫描的是 **cwd**（不是所给路径）——当时因 cwd 恰为仓库根才「侥幸」全量覆盖，属**隐性覆盖缺口**。
+  正确形态二选一：
+  - 扫整个仓库：`cd <仓库根> && gitleaks dir --redact --config .gitleaks.toml .`
+  - 扫指定目录：`cd <仓库根> && gitleaks dir --redact --config .gitleaks.toml <单个路径>`
+  **派单写多路径 = 派单缺陷**，验收员有权判 `[设计问题]` 打回命令设计方（总控）。
+- `gitleaks git` 只扫**已提交历史**；分支未入库的新文件必须另跑 `gitleaks dir` 口径，两条都要进验收命令表。
+- 门禁「0 检出」必须**证明覆盖范围**：记录工具实际扫描的字节数/文件数；字节数明显小于目录体量即判覆盖不足，**不得凭 0 直接放行**。
+- 门禁「非空转」必须**正向对照**：注入一个必然命中的样本，确认门禁真的退出非 0，证明这条断言/门禁不是恒真。
+- 同一命令形态被本地安全策略拦截时（如同命令内 cd + 写文件），可改用绝对路径 / `git -C` / `.cmd` 封装等价执行；**判据是"命令是否真实执行并得到真实退出码"，不是"用了哪种 cd 写法"**——但**严禁**借改写降低覆盖口径。
+
 ## 6. 单分支闭环（Step 6）
 
 验收合格后，由总控在 Worktree 内执行提交（这是唯一允许总控跑的"写"类 git 命令）：
 
 ```bash
-cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit -m "<批次号>: <分支名> <一句话>"
+cd .workflow/worktrees/<分支> && git add -A && git diff --cached --name-only && git commit -m "<批次号>: <分支名> <一句话>"
 ```
 
-然后把 `_branch_products/` 全部产物拷贝归档到主仓 `.workflow/runs/<批次号>/01_branches/<分支名>/`。
+- `_branch_products/` 已由仓库根 `.gitignore` 排除，**不要**再写 `git add -A ':!_branch_products'`——该排除语法在部分 git 版本下不被支持（本机实测报 `Unimplemented pathspec magic`），且属于给新人的误导性命令。
+- 提交前必须打印 `git diff --cached --name-only` 逐条核对：**清单必须全部落在该分支白名单内**；出现白名单外文件即停止提交，先处理越界。
+- 提交后确认 `git status --short` 零输出（工作区 clean）。
 
 ## 7. 集成（Step 7）→ `task(agent_name="integrator")`
 
