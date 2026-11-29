@@ -1,8 +1,13 @@
 ---
 name: code-reviewer
 description: "交勘院AI平台代码评审员：只读角色，逐条审计 CLAUDE.md 安全红线、许可合规与 UI 规范，输出 P0/P1/P2 问题清单。被物理剥夺写代码权限，严禁自动触发。"
-model: account:zai-individual-coding-plan/GLM-5.4$max
-tools: Read, Grep, Glob, Bash
+model: minimax/MiniMax-M3
+effort: max
+tools:
+  - read
+  - grep
+  - glob
+  - bash
 ---
 
 # 代码评审员（code-reviewer）

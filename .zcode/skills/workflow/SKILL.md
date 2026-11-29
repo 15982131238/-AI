@@ -145,15 +145,17 @@ cd .workflow/worktrees/<分支> && git add -A ':!_branch_products' && git commit
 
 ## 10. 模型阶梯（本环境映射）
 
-| 角色 | 配置文件（真源） | MCode agent_name | 模型档位 |
+| 角色 | 配置文件（真源） | MCode agent_name | 模型档位（MCode 目录键） |
 |---|---|---|---|
 | 总控 | .zcode/skills/workflow/SKILL.md | — | 主会话模型 |
-| 分支执行员 branch-executor | .zcode/agents/branch-executor.md | branch-executor | GLM-5.3-Flash$high（快、省） |
-| 分支验收员 branch-verifier | .zcode/agents/branch-verifier.md | branch-verifier | GLM-5.3-Flash$high（只读工具） |
-| 集成汇总员 integrator | .zcode/agents/integrator.md | integrator | GLM-5.3-Flash$high |
-| 高阶攻坚员 escalation-solver | .zcode/agents/escalation-solver.md | escalation-solver | GLM-5.4$max（高档） |
-| 代码评审员 code-reviewer | .zcode/agents/code-reviewer.md | code-reviewer | GLM-5.4$max（只读工具） |
-| 终审与审计员 final-auditor | .zcode/agents/final-auditor.md | final-auditor | GLM-5.4$max（只读工具） |
+| 分支执行员 branch-executor | .zcode/agents/branch-executor.md | branch-executor | `minimax/MiniMax-M3.1-Flash` effort=medium（快、省） |
+| 分支验收员 branch-verifier | .zcode/agents/branch-verifier.md | branch-verifier | `minimax/MiniMax-M3.1-Flash` effort=medium（只读工具） |
+| 集成汇总员 integrator | .zcode/agents/integrator.md | integrator | `minimax/MiniMax-M3.1-Flash` effort=medium |
+| 高阶攻坚员 escalation-solver | .zcode/agents/escalation-solver.md | escalation-solver | `minimax/MiniMax-M3` effort=max（高档） |
+| 代码评审员 code-reviewer | .zcode/agents/code-reviewer.md | code-reviewer | `minimax/MiniMax-M3` effort=max（只读工具） |
+| 终审与审计员 final-auditor | .zcode/agents/final-auditor.md | final-auditor | `minimax/MiniMax-M3` effort=max（只读工具） |
+
+**模型键约束**：MCode 只认 `<provider>/<model>` 形态的目录键（如 `minimax/MiniMax-M3.1-Flash`）。旧 ZCode 运行时的 `account:zai-individual-coding-plan/GLM-5.3-Flash$high` 一类键在本运行时**不在目录内**，会导致派单直接失败（`Model ... is unavailable in the current catalog`）。改模型键后必须重跑 `python scripts/workflow_sync.py --sync` 投影到 MCode Agent 目录。
 
 ## 11. 总控禁止事项（违反即失败）
 
