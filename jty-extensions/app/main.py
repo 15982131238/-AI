@@ -17,6 +17,10 @@ Phase 1B 追加挂载（分支 D · 契约 C8；**不改动上方 proxy 行为**
 - ``/api/v1/kb/pdf/*``：知识库 PDF 流水线路由（按页路由决策 / 结构保护分块）；
 - ``/api/v1/kb/sse/*``：知识库 SSE 实时同步路由（事件订阅 / 存活探针）。
 
+Phase 1C 追加挂载（分支 A · 契约 K3；同样**不改动既有 proxy/kb 行为**）：
+- ``/v1/smart-query/*``：领导安全问数路由（AST 门禁预检 / ask 预留端点）；
+- ``/v1/audit/*``：运营审计只读视图路由（白名单 4 视图 + 256KiB 封顶）。
+
 请求形态与上游 Profile 不一致时一律 400 Fail-Closed，杜绝错误形态直达上游；
 跨协议形态自动转换留 Phase 1C 按上游实测文档实现。
 """
@@ -156,6 +160,25 @@ def create_app(
 
     app.include_router(pdf_pipeline_router)
     app.include_router(kb_sync_router)
+
+    # -----------------------------------------------------------------------
+    # Phase 1C 问数与审计路由挂载（分支 A · 契约 K3）
+    #
+    # 沿用上方 Phase 1B 的 Fail-Closed 挂载模式：router 导入失败**必须**让
+    # create_app() 失败；语义口径文件（semantic_catalog.yaml）损坏时，
+    # routers.smart_query 的模块级校验会在 import 期抛错 → 启动失败（红线 6）。
+    # 鉴权（core.auth）请求时 Fail-Closed（裁决 J6）：import 期不读取
+    # BISHENG_JWT_SECRET，不破坏既有 env 夹具用例。
+    # -----------------------------------------------------------------------
+    try:
+        from .routers.smart_query import router as smart_query_router
+        from .routers.audit_views import router as audit_views_router
+    except ImportError:  # 平铺导入（sys.path.insert(0, 'jty-extensions/app')）
+        from routers.smart_query import router as smart_query_router
+        from routers.audit_views import router as audit_views_router
+
+    app.include_router(smart_query_router)
+    app.include_router(audit_views_router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

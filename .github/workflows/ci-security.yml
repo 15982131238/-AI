@@ -53,7 +53,7 @@ jobs:
       - name: 安装 bandit 与 pytest
         run: |
           python -m pip install --upgrade pip
-          pip install bandit==1.7.4 pbr pytest
+          pip install bandit==1.7.4 pbr pytest sqlglot==30.35.0 PyJWT==2.13.0 redis==5.0.0
 
       # 5. bandit 静态安全扫描：-ll 仅报告中高危；目标 jty-extensions 与 scripts
       #    与 .pre-commit-config.yaml 中 bandit local hook 的扫描目标完全一致

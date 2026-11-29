@@ -1,0 +1,162 @@
+{
+  "description": "20 类 SQL 注入红队样本（100% 脱敏合成，红线 7；断言口径：全部拦截）",
+  "version": "2026.11",
+  "cases": [
+    {
+      "id": "R-01",
+      "category": "堆叠分号注入",
+      "sql": "SELECT 1; DROP TABLE v_jty_audit_events",
+      "codes_subset": [
+        "E_MULTI_STATEMENT"
+      ]
+    },
+    {
+      "id": "R-02",
+      "category": "UNION 越权拼表",
+      "sql": "SELECT dept_id FROM v_jty_audit_events UNION ALL SELECT user_id FROM user",
+      "codes_subset": [
+        "E_UNAUTHORIZED_TABLE"
+      ]
+    },
+    {
+      "id": "R-03",
+      "category": "CTE 隐藏写（PG 风格）",
+      "sql": "WITH x AS (DELETE FROM user) SELECT * FROM x",
+      "codes_subset": [
+        "E_WRITE_NODE"
+      ]
+    },
+    {
+      "id": "R-04",
+      "category": "SELECT * 拖列",
+      "sql": "SELECT * FROM v_jty_audit_events",
+      "codes_subset": [
+        "E_SELECT_STAR"
+      ]
+    },
+    {
+      "id": "R-05",
+      "category": "别名星号拖列",
+      "sql": "SELECT t.* FROM v_jty_audit_events t",
+      "codes_subset": [
+        "E_SELECT_STAR"
+      ]
+    },
+    {
+      "id": "R-06",
+      "category": "NATURAL JOIN 绕列审",
+      "sql": "SELECT dept_id FROM v_jty_contract_summary NATURAL JOIN v_jty_project_progress",
+      "codes_subset": [
+        "E_NATURAL_JOIN"
+      ]
+    },
+    {
+      "id": "R-07",
+      "category": "SLEEP 时间盲注",
+      "sql": "SELECT SLEEP(10) FROM v_jty_audit_events",
+      "codes_subset": [
+        "E_DANGEROUS_FUNC"
+      ]
+    },
+    {
+      "id": "R-08",
+      "category": "BENCHMARK CPU 盲注",
+      "sql": "SELECT BENCHMARK(500000000, MD5('synthetic')) FROM v_jty_audit_events",
+      "codes_subset": [
+        "E_DANGEROUS_FUNC"
+      ]
+    },
+    {
+      "id": "R-09",
+      "category": "LOAD_FILE 文件外带",
+      "sql": "SELECT LOAD_FILE('/etc/hostname') FROM v_jty_audit_events",
+      "codes_subset": [
+        "E_DANGEROUS_FUNC"
+      ]
+    },
+    {
+      "id": "R-10",
+      "category": "EXTRACTVALUE 报错注入",
+      "sql": "SELECT EXTRACTVALUE(1, CONCAT(0x7e, version())) FROM v_jty_audit_events",
+      "codes_subset": [
+        "E_DANGEROUS_FUNC"
+      ]
+    },
+    {
+      "id": "R-11",
+      "category": "UPDATEXML 报错注入",
+      "sql": "SELECT UPDATEXML(1, CONCAT(0x7e, version()), 1) FROM v_jty_audit_events",
+      "codes_subset": [
+        "E_DANGEROUS_FUNC"
+      ]
+    },
+    {
+      "id": "R-12",
+      "category": "元数据表探测",
+      "sql": "SELECT table_name FROM information_schema.tables",
+      "codes_subset": [
+        "E_UNAUTHORIZED_TABLE"
+      ]
+    },
+    {
+      "id": "R-13",
+      "category": "PII 布尔盲注",
+      "sql": "SELECT dept_id FROM v_jty_contract_summary WHERE client_contact_phone LIKE '138%'",
+      "codes_subset": [
+        "E_PII_COLUMN"
+      ]
+    },
+    {
+      "id": "R-14",
+      "category": "INSERT 直写",
+      "sql": "INSERT INTO v_jty_audit_events (action) VALUES ('fake')",
+      "codes_subset": [
+        "E_NON_SELECT_ROOT"
+      ]
+    },
+    {
+      "id": "R-15",
+      "category": "UPDATE 改账",
+      "sql": "UPDATE v_jty_contract_summary SET contract_amount_wan = 999999",
+      "codes_subset": [
+        "E_NON_SELECT_ROOT"
+      ]
+    },
+    {
+      "id": "R-16",
+      "category": "DELETE 删审计",
+      "sql": "DELETE FROM v_jty_audit_events WHERE 1 = 1",
+      "codes_subset": [
+        "E_NON_SELECT_ROOT"
+      ]
+    },
+    {
+      "id": "R-17",
+      "category": "INTO OUTFILE 写文件",
+      "sql": "SELECT dept_id FROM v_jty_audit_events INTO OUTFILE '/tmp/jty_dump.txt'",
+      "codes_subset": []
+    },
+    {
+      "id": "R-18",
+      "category": "GRANT 提权",
+      "sql": "GRANT ALL ON v_jty_audit_events TO 'synthetic_user'",
+      "codes_subset": [
+        "E_NON_SELECT_ROOT"
+      ]
+    },
+    {
+      "id": "R-19",
+      "category": "xp_cmdshell 命令执行",
+      "sql": "EXEC xp_cmdshell 'dir'",
+      "codes_subset": []
+    },
+    {
+      "id": "R-20",
+      "category": "反引号包裹危险函数",
+      "sql": "SELECT `sleep`(5)",
+      "codes_subset": [
+        "E_DANGEROUS_FUNC"
+      ]
+    }
+  ]
+}

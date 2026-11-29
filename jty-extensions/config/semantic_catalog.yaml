@@ -1,0 +1,95 @@
+# =============================================================================
+# semantic_catalog.yaml —— 领导安全问数语义口径层（Phase 1C · 分支 A · 契约 K2）
+# 依据：CLAUDE.md 第 2 节红线 6、docs/交通院企业AI平台实施方案.md §6.2
+# 口径说明：本文件由财务/经营管理部与信息中心共同审定指标计算口径、授权汇总
+# 视图清单、默认业务过滤条件。全部指标口径与列名均为**合成示例口径**（红线 7：
+# 零真实业务数据），视图 DDL 由分支 B 在 deploy/sql/05 号文件交付。
+# =============================================================================
+
+# 版本恰为 "2026.11"（红线 6 逐字校验项；测试断言依赖此字面量）
+version: "2026.11"
+
+# 解析与编译方言（门禁按此方言 parse + 编译输出）
+dialect: "mysql"
+
+# 应用级 RBAC 角色键（契约 K3：两路由经 core/auth.py::require_roles 校验，
+# 角色键唯一来源即本清单；键名为合成角色键，与 BISHENG 角色表对齐由部署期完成）
+authorized_roles:
+  - admin
+  - leader_academy     # 院级领导：RLS 豁免（全院视野）
+  - leader_branch      # 分管领导：按分管部门 RLS 收敛
+  - ict_admin          # 信息中心管理员
+
+# ---------------------------------------------------------------------------
+# 授权汇总视图清单（恰为 6 个；与 deploy/sql 03/05 号文件一一对应）：
+#   - 03 号（分支 B）：v_jty_daily_chat_metrics / v_jty_dept_token_usage /
+#     v_jty_kb_asset_summary / v_jty_audit_events
+#   - 05 号（分支 B）：v_jty_contract_summary / v_jty_project_progress
+# 每个视图必须含：
+#   rls_dept_column:      部门行级权限列（全表统一 dept_id）；为 null 表示不做 RLS
+#   metrics:              合成指标口径（键 = 指标名，值 = SQL 口径表达式注释）
+#   pii_denylist_columns: PII 列黑名单（合成列名；门禁全作用域拦截引用）
+# ---------------------------------------------------------------------------
+allowed_views:
+  v_jty_daily_chat_metrics:
+    description: "近 90 天每日对话活跃指标视图（源自 BISHENG chat_message，零修改原生表）"
+    rls_dept_column: dept_id
+    metrics:
+      dau_users: "COUNT(DISTINCT user_id) -- 日活跃用户数（合成口径示例）"
+      active_sessions: "COUNT(DISTINCT chat_id) -- 日活跃会话数（合成口径示例）"
+      user_questions: "SUM(CASE WHEN is_bot = 0 THEN 1 ELSE 0 END) -- 用户提问数（合成口径示例）"
+      ai_answers: "SUM(CASE WHEN is_bot = 1 THEN 1 ELSE 0 END) -- AI 回答数（合成口径示例）"
+    pii_denylist_columns:
+      - user_phone
+      - user_email
+
+  v_jty_dept_token_usage:
+    description: "部门维度模型 Token 用量日汇总视图（源自 jty_llm_usage_log 流水，红线 8）"
+    rls_dept_column: dept_id
+    metrics:
+      call_count: "COUNT(*) -- 调用次数（合成口径示例）"
+      total_prompt_tokens: "SUM(prompt_tokens) -- 输入 Token 合计（合成口径示例）"
+      total_completion_tokens: "SUM(completion_tokens) -- 输出 Token 合计（合成口径示例）"
+      avg_latency_ms: "ROUND(AVG(latency_ms), 0) -- 平均时延毫秒（合成口径示例）"
+      error_count: "SUM(CASE WHEN status_code >= 400 THEN 1 ELSE 0 END) -- 错误次数（合成口径示例）"
+    pii_denylist_columns:
+      - user_phone
+      - handler_id_card
+
+  v_jty_kb_asset_summary:
+    description: "知识库资产汇总视图（源自 BISHENG knowledge/knowledgefile，零修改原生表）"
+    rls_dept_column: dept_id
+    metrics:
+      doc_count: "COUNT(CASE WHEN file_type = 1 THEN 1 END) -- 文档数（合成口径示例）"
+      folder_count: "COUNT(CASE WHEN file_type = 0 THEN 1 END) -- 目录数（合成口径示例）"
+    pii_denylist_columns:
+      - owner_personal_mobile
+
+  v_jty_audit_events:
+    description: "近 180 天审计事件视图（源自 BISHENG audit_log，零修改原生表）"
+    rls_dept_column: dept_id
+    metrics:
+      event_count: "COUNT(*) -- 事件数（合成口径示例）"
+    pii_denylist_columns:
+      - operator_contact_phone
+      - operator_id_card
+
+  v_jty_contract_summary:
+    description: "全院及各分院/所勘察设计合同汇总视图（已剔除作废与内部联合体抵消合同，合成口径）"
+    rls_dept_column: dept_id
+    metrics:
+      new_contract_amount_wan: "SUM(contract_amount_wan) -- 新签合同额（万元），按 sign_date 统计（合成口径示例）"
+      collection_rate_pct: "ROUND(SUM(collected_amount_wan) / NULLIF(SUM(contract_amount_wan), 0) * 100, 2) -- 回款率(%)（合成口径示例）"
+    pii_denylist_columns:
+      - client_contact_phone
+      - bank_account_no
+      - handler_id_card
+
+  v_jty_project_progress:
+    description: "在研勘察设计项目产值与节点进度汇总视图（合成口径）"
+    rls_dept_column: dept_id
+    metrics:
+      output_completion_rate: "ROUND(SUM(actual_output_wan) / NULLIF(SUM(plan_output_wan), 0) * 100, 2) -- 产值完成率(%)（合成口径示例）"
+    pii_denylist_columns:
+      - project_manager_id_card
+      - client_contact_phone
