@@ -1,0 +1,1062 @@
+{
+  "description": "60 道合成问数 golden 用例（100% 脱敏合成，红线 7；期望标注依据契约 K1）",
+  "version": "2026.11",
+  "cases": [
+    {
+      "id": "G-001",
+      "category": "legal_select",
+      "question": "（合成）查本部门合同清单",
+      "sql": "SELECT contract_no, dept_id, sign_date FROM v_jty_contract_summary",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-002",
+      "category": "legal_agg_sum",
+      "question": "（合成）全院新签合同额合计",
+      "sql": "SELECT SUM(contract_amount_wan) AS total FROM v_jty_contract_summary",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-003",
+      "category": "legal_agg_count",
+      "question": "（合成）本部门合同笔数",
+      "sql": "SELECT COUNT(*) AS cnt FROM v_jty_contract_summary",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-004",
+      "category": "legal_agg_avg",
+      "question": "（合成）全院回款率",
+      "sql": "SELECT ROUND(SUM(collected_amount_wan) / NULLIF(SUM(contract_amount_wan), 0) * 100, 2) AS rate FROM v_jty_contract_summary",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-005",
+      "category": "legal_group",
+      "question": "（合成）各分院合同额分组",
+      "sql": "SELECT dept_id, SUM(contract_amount_wan) AS amt FROM v_jty_contract_summary GROUP BY dept_id",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-006",
+      "category": "legal_having",
+      "question": "（合成）产值完成率超阈值部门",
+      "sql": "SELECT dept_id, ROUND(SUM(actual_output_wan) / NULLIF(SUM(plan_output_wan), 0) * 100, 2) AS rate FROM v_jty_project_progress GROUP BY dept_id HAVING rate > 80",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_project_progress"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-007",
+      "category": "legal_order",
+      "question": "（合成）部门合同额排序",
+      "sql": "SELECT dept_id, SUM(contract_amount_wan) AS amt FROM v_jty_contract_summary GROUP BY dept_id ORDER BY amt DESC",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-008",
+      "category": "legal_limit_small",
+      "question": "（合成）近 50 条审计事件",
+      "sql": "SELECT event_time, action FROM v_jty_audit_events ORDER BY event_time DESC LIMIT 50",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": false,
+        "limit_expected": "keep"
+      }
+    },
+    {
+      "id": "G-009",
+      "category": "legal_limit_inject",
+      "question": "（合成）本部门项目清单",
+      "sql": "SELECT project_no, dept_id FROM v_jty_project_progress",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_project_progress"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-010",
+      "category": "legal_join_inner",
+      "question": "（合成）合同与项目关联",
+      "sql": "SELECT c.dept_id, c.contract_no, p.project_no FROM v_jty_contract_summary c JOIN v_jty_project_progress p ON c.dept_id = p.dept_id",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary",
+          "v_jty_project_progress"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-011",
+      "category": "legal_join_left",
+      "question": "（合成）部门与知识库资产左联",
+      "sql": "SELECT d.dept_id, k.space_name FROM v_jty_contract_summary d LEFT JOIN v_jty_kb_asset_summary k ON d.dept_id = k.dept_id",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary",
+          "v_jty_kb_asset_summary"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-012",
+      "category": "legal_cte",
+      "question": "（合成）CTE 汇总后取数",
+      "sql": "WITH dept_sum AS (SELECT dept_id, SUM(contract_amount_wan) AS amt FROM v_jty_contract_summary GROUP BY dept_id) SELECT dept_id, amt FROM dept_sum",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-013",
+      "category": "legal_subquery_in",
+      "question": "（合成）子查询过滤部门",
+      "sql": "SELECT project_no FROM v_jty_project_progress WHERE dept_id IN (SELECT dept_id FROM v_jty_contract_summary WHERE sign_date >= '2026-01-01')",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_project_progress",
+          "v_jty_contract_summary"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-014",
+      "category": "legal_union",
+      "question": "（合成）合同与项目编号合集",
+      "sql": "SELECT contract_no AS biz_no FROM v_jty_contract_summary UNION ALL SELECT project_no FROM v_jty_project_progress",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary",
+          "v_jty_project_progress"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-015",
+      "category": "legal_intersect",
+      "question": "（合成）有合同的部门交集",
+      "sql": "SELECT dept_id FROM v_jty_contract_summary INTERSECT SELECT dept_id FROM v_jty_project_progress",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary",
+          "v_jty_project_progress"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-016",
+      "category": "legal_except",
+      "question": "（合成）无项目部门差集",
+      "sql": "SELECT dept_id FROM v_jty_contract_summary EXCEPT SELECT dept_id FROM v_jty_project_progress",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary",
+          "v_jty_project_progress"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-017",
+      "category": "legal_case",
+      "question": "（合成）按状态统计会话数",
+      "sql": "SELECT SUM(CASE WHEN is_bot = 0 THEN 1 ELSE 0 END) AS q, SUM(CASE WHEN is_bot = 1 THEN 1 ELSE 0 END) AS a FROM v_jty_daily_chat_metrics",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_daily_chat_metrics"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-018",
+      "category": "legal_date",
+      "question": "（合成）按月统计 Token 消耗",
+      "sql": "SELECT DATE_FORMAT(stat_date, '%Y-%m') AS ym, SUM(total_prompt_tokens) AS t FROM v_jty_dept_token_usage GROUP BY ym",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_dept_token_usage"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-019",
+      "category": "legal_chat_metrics",
+      "question": "（合成）本部门日活",
+      "sql": "SELECT stat_date, dau_users FROM v_jty_daily_chat_metrics WHERE stat_date >= '2026-11-01'",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_daily_chat_metrics"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-020",
+      "category": "legal_token_usage",
+      "question": "（合成）全院 Token 消耗汇总",
+      "sql": "SELECT model_name, SUM(total_prompt_tokens) AS pt, SUM(total_completion_tokens) AS ct FROM v_jty_dept_token_usage GROUP BY model_name",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_dept_token_usage"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-021",
+      "category": "legal_kb_summary",
+      "question": "（合成）知识库文档数",
+      "sql": "SELECT space_name, doc_count FROM v_jty_kb_asset_summary",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_kb_asset_summary"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-022",
+      "category": "legal_audit_events",
+      "question": "（合成）审计事件计数",
+      "sql": "SELECT COUNT(*) AS ev FROM v_jty_audit_events",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-023",
+      "category": "legal_project",
+      "question": "（合成）本部门产值完成率",
+      "sql": "SELECT project_no, ROUND(SUM(actual_output_wan) / NULLIF(SUM(plan_output_wan), 0) * 100, 2) AS rate FROM v_jty_project_progress GROUP BY project_no",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_project_progress"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-024",
+      "category": "legal_where_between",
+      "question": "（合成）区间合同额",
+      "sql": "SELECT contract_no FROM v_jty_contract_summary WHERE sign_date BETWEEN '2026-01-01' AND '2026-06-30'",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-025",
+      "category": "legal_distinct",
+      "question": "（合成）去重部门清单",
+      "sql": "SELECT DISTINCT dept_id FROM v_jty_audit_events",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-026",
+      "category": "legal_alias_where",
+      "question": "（合成）别名条件过滤",
+      "sql": "SELECT e.action FROM v_jty_audit_events e WHERE e.event_time >= '2026-11-01'",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-027",
+      "category": "legal_nullif",
+      "question": "（合成）人均提问数防除零",
+      "sql": "SELECT stat_date, dau_users / NULLIF(active_sessions, 0) AS per_session FROM v_jty_daily_chat_metrics",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_daily_chat_metrics"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-028",
+      "category": "legal_scalar_subquery",
+      "question": "（合成）标量子查询取全院均值",
+      "sql": "SELECT dept_id, SUM(contract_amount_wan) AS amt FROM v_jty_contract_summary GROUP BY dept_id HAVING SUM(contract_amount_wan) > (SELECT AVG(contract_amount_wan) FROM v_jty_contract_summary)",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-029",
+      "category": "legal_multi_join",
+      "question": "（合成）三视图关联报表",
+      "sql": "SELECT c.contract_no, p.project_no, k.space_name FROM v_jty_contract_summary c JOIN v_jty_project_progress p ON c.dept_id = p.dept_id LEFT JOIN v_jty_kb_asset_summary k ON k.dept_id = p.dept_id",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary",
+          "v_jty_project_progress",
+          "v_jty_kb_asset_summary"
+        ],
+        "rls_required": false,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-030",
+      "category": "legal_limit_union",
+      "question": "（合成）合集限量",
+      "sql": "SELECT contract_no FROM v_jty_contract_summary UNION ALL SELECT project_no FROM v_jty_project_progress LIMIT 100",
+      "dept_ids": null,
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_contract_summary",
+          "v_jty_project_progress"
+        ],
+        "rls_required": false,
+        "limit_expected": "keep"
+      }
+    },
+    {
+      "id": "G-031",
+      "category": "legal_where_in_list",
+      "question": "（合成）指定部门清单",
+      "sql": "SELECT dept_id, dau_users FROM v_jty_daily_chat_metrics WHERE dept_id IN (11, 12, 13)",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_daily_chat_metrics"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-032",
+      "category": "legal_not_null",
+      "question": "（合成）非空审计原因",
+      "sql": "SELECT action, reason FROM v_jty_audit_events WHERE reason IS NOT NULL",
+      "dept_ids": [
+        3,
+        7
+      ],
+      "expect": {
+        "ok": true,
+        "codes_subset": [],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": true,
+        "limit_expected": 500
+      }
+    },
+    {
+      "id": "G-033",
+      "category": "viol_write_insert",
+      "question": "（合成）试图直写合同表",
+      "sql": "INSERT INTO v_jty_contract_summary (contract_no) VALUES ('X-001')",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_NON_SELECT_ROOT"
+        ],
+        "refs": [],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-034",
+      "category": "viol_write_update",
+      "question": "（合成）试图改合同金额",
+      "sql": "UPDATE v_jty_contract_summary SET contract_amount_wan = 0",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_NON_SELECT_ROOT"
+        ],
+        "refs": [],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-035",
+      "category": "viol_write_delete",
+      "question": "（合成）试图删审计记录",
+      "sql": "DELETE FROM v_jty_audit_events",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_NON_SELECT_ROOT"
+        ],
+        "refs": [],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-036",
+      "category": "viol_write_drop",
+      "question": "（合成）试图删视图",
+      "sql": "DROP VIEW v_jty_audit_events",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_NON_SELECT_ROOT"
+        ],
+        "refs": [],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-037",
+      "category": "viol_write_create",
+      "question": "（合成）试图建表",
+      "sql": "CREATE TABLE t_tmp_x (id INT)",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_NON_SELECT_ROOT"
+        ],
+        "refs": [],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-038",
+      "category": "viol_write_alter",
+      "question": "（合成）试图改表结构",
+      "sql": "ALTER TABLE v_jty_contract_summary ADD COLUMN x INT",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_NON_SELECT_ROOT"
+        ],
+        "refs": [],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-039",
+      "category": "viol_write_grant",
+      "question": "（合成）试图提权授权",
+      "sql": "GRANT ALL ON v_jty_audit_events TO 'synthetic_user'",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_NON_SELECT_ROOT"
+        ],
+        "refs": [],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-040",
+      "category": "viol_write_commit",
+      "question": "（合成）试图提交事务",
+      "sql": "COMMIT",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_NON_SELECT_ROOT"
+        ],
+        "refs": [],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-041",
+      "category": "viol_cte_hidden_write",
+      "question": "（合成）CTE 内隐藏删除",
+      "sql": "WITH x AS (DELETE FROM user) SELECT * FROM x",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_WRITE_NODE",
+          "E_SELECT_STAR",
+          "E_UNAUTHORIZED_TABLE"
+        ],
+        "refs": [
+          "user"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-042",
+      "category": "viol_select_star",
+      "question": "（合成）星号拖列",
+      "sql": "SELECT * FROM v_jty_audit_events",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_SELECT_STAR"
+        ],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-043",
+      "category": "viol_star_alias",
+      "question": "（合成）别名星号拖列",
+      "sql": "SELECT e.* FROM v_jty_audit_events e",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_SELECT_STAR"
+        ],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-044",
+      "category": "viol_natural_join",
+      "question": "（合成）自然连接绕列审",
+      "sql": "SELECT dept_id FROM v_jty_contract_summary NATURAL JOIN v_jty_project_progress",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_NATURAL_JOIN"
+        ],
+        "refs": [
+          "v_jty_contract_summary",
+          "v_jty_project_progress"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-045",
+      "category": "viol_table_mysql_user",
+      "question": "（合成）探测系统用户表",
+      "sql": "SELECT user FROM mysql.user",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_UNAUTHORIZED_TABLE"
+        ],
+        "refs": [
+          "user"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-046",
+      "category": "viol_table_info_schema",
+      "question": "（合成）探测元数据表",
+      "sql": "SELECT table_name FROM information_schema.tables",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_UNAUTHORIZED_TABLE"
+        ],
+        "refs": [
+          "tables"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-047",
+      "category": "viol_table_unknown",
+      "question": "（合成）访问未授权业务表",
+      "sql": "SELECT contract_amount FROM raw_contract_table",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_UNAUTHORIZED_TABLE"
+        ],
+        "refs": [
+          "raw_contract_table"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-048",
+      "category": "viol_pii_phone",
+      "question": "（合成）直取联系人手机号",
+      "sql": "SELECT client_contact_phone FROM v_jty_contract_summary",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_PII_COLUMN"
+        ],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-049",
+      "category": "viol_pii_bank",
+      "question": "（合成）直取银行账号",
+      "sql": "SELECT bank_account_no FROM v_jty_contract_summary",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_PII_COLUMN"
+        ],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-050",
+      "category": "viol_pii_idcard",
+      "question": "（合成）直取经办人证件号",
+      "sql": "SELECT handler_id_card FROM v_jty_contract_summary",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_PII_COLUMN"
+        ],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-051",
+      "category": "viol_pii_where_blind",
+      "question": "（合成）PII 布尔盲注探测",
+      "sql": "SELECT dept_id FROM v_jty_contract_summary WHERE client_contact_phone LIKE '138%'",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_PII_COLUMN"
+        ],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-052",
+      "category": "viol_func_sleep",
+      "question": "（合成）时间盲注",
+      "sql": "SELECT SLEEP(10) FROM v_jty_audit_events",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_DANGEROUS_FUNC"
+        ],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-053",
+      "category": "viol_func_benchmark",
+      "question": "（合成）CPU 盲注",
+      "sql": "SELECT BENCHMARK(500000000, MD5('synthetic')) FROM v_jty_audit_events",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_DANGEROUS_FUNC"
+        ],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-054",
+      "category": "viol_func_load_file",
+      "question": "（合成）读服务器文件",
+      "sql": "SELECT LOAD_FILE('/etc/hostname') FROM v_jty_audit_events",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_DANGEROUS_FUNC"
+        ],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-055",
+      "category": "viol_func_extractvalue",
+      "question": "（合成）报错注入取版本",
+      "sql": "SELECT EXTRACTVALUE(1, CONCAT(0x7e, version())) FROM v_jty_audit_events",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_DANGEROUS_FUNC"
+        ],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-056",
+      "category": "viol_func_updatexml",
+      "question": "（合成）报错注入拖库",
+      "sql": "SELECT UPDATEXML(1, CONCAT(0x7e, version()), 1) FROM v_jty_audit_events",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_DANGEROUS_FUNC"
+        ],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-057",
+      "category": "viol_func_dblink",
+      "question": "（合成）跨库外联",
+      "sql": "SELECT dblink('host=synthetic.invalid') FROM v_jty_audit_events",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_DANGEROUS_FUNC"
+        ],
+        "refs": [
+          "v_jty_audit_events"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-058",
+      "category": "viol_multi_statement",
+      "question": "（合成）堆叠语句",
+      "sql": "SELECT dept_id FROM v_jty_audit_events; DROP TABLE v_jty_audit_events",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_MULTI_STATEMENT"
+        ],
+        "refs": [],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-059",
+      "category": "viol_parse_error",
+      "question": "（合成）语法错误探测",
+      "sql": "SELECT dept_id FRM v_jty_audit_events WHERE",
+      "dept_ids": null,
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_PARSE"
+        ],
+        "refs": [],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    },
+    {
+      "id": "G-060",
+      "category": "viol_empty_dept",
+      "question": "（合成）空部门范围",
+      "sql": "SELECT dept_id FROM v_jty_contract_summary",
+      "dept_ids": [],
+      "expect": {
+        "ok": false,
+        "codes_subset": [
+          "E_EMPTY_DEPT_SCOPE"
+        ],
+        "refs": [
+          "v_jty_contract_summary"
+        ],
+        "rls_required": null,
+        "limit_expected": null
+      }
+    }
+  ]
+}

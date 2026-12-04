@@ -1,24 +1,15 @@
+/* 色板单一真源：apps/jty-tokens.css（M-7 共享令牌，相对路径引入，验收脚本断言此行存在） */
+@import "../../jty-tokens.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 /*
- * 色板变量：与 src/theme/tokens.ts 保持一致（单一事实来源 = tokens.ts）。
- * 仅使用 docs/ui-spec.md 第 1 节白名单色值，严禁渐变/霓虹/杂色。
+ * 本文件不再本地 :root 定义色值；一切颜色经共享令牌 CSS 变量引用。
+ * 变量名自 Phase 1C（K7 契约）起统一为 --jty-topbar / --jty-canvas / --jty-bg-ice /
+ * --jty-text-sub / --jty-sync-green 等共享令牌名，与 apps/ops-dashboard-ui 同源。
  */
-:root {
-  --jty-primary: #155EEF;
-  --jty-primary-hover: #0E49C6;
-  --jty-nav-deep: #0D3B8E;
-  --jty-bg-canvas: #FFFFFF;
-  --jty-bg-subtle: #F4F7FC;
-  --jty-border: #E2E8F0;
-  --jty-text-main: #0F172A;
-  --jty-text-muted: #475569;
-  --jty-danger: #D93025;
-  --jty-success: #1E8E3E;
-}
-
 html,
 body,
 #root {
@@ -27,7 +18,7 @@ body,
 
 body {
   margin: 0;
-  background-color: var(--jty-bg-canvas);
+  background-color: var(--jty-canvas);
   color: var(--jty-text-main);
   font-family: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
   /* 硬验收：无横向滚动条 */
@@ -36,7 +27,7 @@ body {
 
 .jty-btn-primary {
   background-color: var(--jty-primary);
-  color: var(--jty-bg-canvas);
+  color: var(--jty-canvas);
   border: 1px solid var(--jty-primary);
   border-radius: 4px;
 }
@@ -47,7 +38,7 @@ body {
 }
 
 .jty-card {
-  background-color: var(--jty-bg-canvas);
+  background-color: var(--jty-canvas);
   border: 1px solid var(--jty-border);
   border-radius: 4px;
 }

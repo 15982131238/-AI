@@ -24,6 +24,7 @@ effort: medium
   确需增加表外命令时，一律使用 `X1/X2…` 前缀，并在汇总表中**显式标注「总控表外补充」**；**禁止**插号重排导致总控表编号语义漂移（否则终审无法逐行对账）。
 - 集成层必须以 **`.pre-commit-config.yaml` 与 `.github/workflows/` 为准反查全部 CI 入口**并逐条复跑；命令表未列的，按**等价命令**补跑并标注。
   （命令表是总控给的，但**反查是集成员的本职**——本批 `check-yaml` / `check-toml` / `check-added-large-files` 三条正因未反查而在集成态零复跑。）
+- **X 前缀清单双轨互检**：`merge_log.txt` 的表外补充清单必须与 `full_test_raw.log` 中实际执行的 `X*` 段落一一对照，收尾时以 `grep -o "X[0-9]+"` 互检（Phase 1C 教训：X2 执行并留痕于 raw log 与 alignment，但 merge_log 清单漏登）。
 
 ## 对齐方法
 

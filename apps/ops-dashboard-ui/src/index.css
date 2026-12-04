@@ -1,0 +1,43 @@
+/* 色板单一真源：apps/jty-tokens.css（M-7 共享令牌，相对路径引入，验收脚本断言此行存在） */
+@import "../../jty-tokens.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * 本文件不得另行 :root 定义色值；一切颜色经共享令牌 CSS 变量引用。
+ * 仅使用 docs/ui-spec.md 第 1 节白名单色值，严禁花哨卡片与色板外杂色。
+ */
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--jty-canvas);
+  color: var(--jty-text-main);
+  font-family: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+  /* 硬验收：无横向滚动条 */
+  overflow-x: hidden;
+}
+
+.jty-card {
+  background-color: var(--jty-canvas);
+  border: 1px solid var(--jty-border);
+  border-radius: 4px;
+}
+
+.jty-btn-primary {
+  background-color: var(--jty-primary);
+  color: var(--jty-canvas);
+  border: 1px solid var(--jty-primary);
+  border-radius: 4px;
+}
+
+.jty-btn-primary:hover {
+  background-color: var(--jty-primary-hover);
+  border-color: var(--jty-primary-hover);
+}
