@@ -203,9 +203,13 @@ cd .workflow/worktrees/<分支> && git add -A && git diff --cached --name-only &
 
 ## 9. 收尾（Step 9）
 
+- **账本闸门必须在终审签字后立即关闭（不等用户确认）**：final-auditor 给出结论后，总控**第一时间**清空 `.workflow/CURRENT_BATCH`；
+  此后（等待用户确认期与合并清理期）的门禁复跑日志直接重定向落盘到 `05_final/`，不再依赖账本。
+  Phase 1C 实例：终审签字后闸门按"等待用户确认再收尾"多开 6 天，cwd 不在本仓库的无关会话写入 197 行，全部被错误归属为本批次号（终审口径的前 5 行不受影响）。
 - 向用户汇报：批次总览 + final_audit 结论 + member_optimization 摘要。
 - **等待用户确认后**：本地 `gitleaks git -v --redact .`（0 检出）→ merge `integrate/<批次号>` 到 main → 用户自行推送 GitHub。
-- 清理：`git worktree remove` 全部 Worktree、删除远期分支、**清空 `.workflow/CURRENT_BATCH`**（否则账本闸门失效，批次账本会被后续无关会话污染）。
+- 清理：`git worktree remove` 全部 Worktree、删除远期分支、确认 `.workflow/CURRENT_BATCH` 仍为空（批次结束未清空会使账本闸门失效，批次账本会被后续无关会话污染）。
+- **真源提交必须连同仓库内投影一起提交**：改 `.zcode/**` 真源并 `workflow_sync --sync` 后，提交清单须同时包含仓库内的 `.minimax/skills/**`、`.minimax/hooks.json` 等投影产物（提交前 `git status --short` 逐条核对，不得留真源 WIP，见 §3.5）。
 - 若 final-auditor 给出优化建议，**必须落实**到对应 `.zcode/agents/*.md`（终审给出的是可粘贴增量块），再进下一批次。
 
 ## 9.5 总控环境纪律

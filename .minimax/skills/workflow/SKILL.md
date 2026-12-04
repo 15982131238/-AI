@@ -134,6 +134,14 @@ git worktree add .workflow/worktrees/branch-<批次短名>-<分支名> -b branch
 
 多个分支并行派发（同一消息多个 `task` 调用）。
 
+### 4.4 派单模板附加硬约束（Phase 1C 终审沉淀）
+
+⑧ **上游结论引用必须源码级复验**：引用上游审计/终审的行号、处数、错误指纹入派单前，一律先 grep/源码复验并把复验命令与命中行号写入计划书 §3 背景；**不得只转述结论**（Phase 1C J7 实例：转述「teardown 两处」实为一处，引用链二次失真）。
+⑨ **真源角色修复后本会话立即降级派单**：修复 `.zcode/agents/*.md` 后，**本会话内**对该角色的派单一律改 Explore 代执行（Agent 类型注册在会话启动时缓存，文件修复不当场生效），并登记补偿控制（验收后 `git status` 复核 + 终审抽验）；修复生效以「**下一会话探针实例实测**」为准，文件核对不作为生效依据（Phase 1C J12 实例：9512141 修复后同会话拉起的 5 个实例仍零工具）。
+⑩ **上游工具输出形态以实测为准**：gitleaks/bandit 等工具的实际输出格式（如 SCANNED_BYTES 的 `scanned ~N bytes` 形态）以本机实测为准，派单字面仅作兼容形态；执行员实测偏差一律上报备案（J9 先例）。
+⑪ **命令表标注禁止复合形态**：每条命令的「已实跑 / 新增产物命令」标注必须唯一，复合标注拆两行分别标注（Phase 1C 提醒级发现：C1 复合标注）。
+⑫ **待办移交**：`workflow_sync.py --check` 应增加「frontmatter tools ⊆ 运行时注册表」断言（Phase 1C J10/J12 根因防复发）——属工具代码改动，**严禁总控绕过闭环自改**，登记为下一批首个微任务。
+
 ## 5. 验收（Step 5）→ `task(agent_name="branch-verifier")`
 
 - 对每个分支派只读验收员，必须把 00_plan.md 中的验收命令表原文写入派单。
@@ -195,9 +203,13 @@ cd .workflow/worktrees/<分支> && git add -A && git diff --cached --name-only &
 
 ## 9. 收尾（Step 9）
 
+- **账本闸门必须在终审签字后立即关闭（不等用户确认）**：final-auditor 给出结论后，总控**第一时间**清空 `.workflow/CURRENT_BATCH`；
+  此后（等待用户确认期与合并清理期）的门禁复跑日志直接重定向落盘到 `05_final/`，不再依赖账本。
+  Phase 1C 实例：终审签字后闸门按"等待用户确认再收尾"多开 6 天，cwd 不在本仓库的无关会话写入 197 行，全部被错误归属为本批次号（终审口径的前 5 行不受影响）。
 - 向用户汇报：批次总览 + final_audit 结论 + member_optimization 摘要。
 - **等待用户确认后**：本地 `gitleaks git -v --redact .`（0 检出）→ merge `integrate/<批次号>` 到 main → 用户自行推送 GitHub。
-- 清理：`git worktree remove` 全部 Worktree、删除远期分支、**清空 `.workflow/CURRENT_BATCH`**（否则账本闸门失效，批次账本会被后续无关会话污染）。
+- 清理：`git worktree remove` 全部 Worktree、删除远期分支、确认 `.workflow/CURRENT_BATCH` 仍为空（批次结束未清空会使账本闸门失效，批次账本会被后续无关会话污染）。
+- **真源提交必须连同仓库内投影一起提交**：改 `.zcode/**` 真源并 `workflow_sync --sync` 后，提交清单须同时包含仓库内的 `.minimax/skills/**`、`.minimax/hooks.json` 等投影产物（提交前 `git status --short` 逐条核对，不得留真源 WIP，见 §3.5）。
 - 若 final-auditor 给出优化建议，**必须落实**到对应 `.zcode/agents/*.md`（终审给出的是可粘贴增量块），再进下一批次。
 
 ## 9.5 总控环境纪律
