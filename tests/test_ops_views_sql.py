@@ -153,3 +153,97 @@ def test_missing_view_in_03_is_detected():
     fails = _fingerprints_of(module, module.check_file_03, bad)
     assert "OV-P03-VIEWSET" in fails, "03 号视图集断言必须可失败"
     assert "OV-P03-OR-REPLACE" in fails, "03 号 OR REPLACE 形态断言必须可失败"
+
+
+# ---------------------------------------------------------------------------
+# Phase 1D 契约 K4：catalog ↔ DDL 对齐断言（正反对照，合成数据直接喂函数不落盘）
+# ---------------------------------------------------------------------------
+def _real_catalog_and_ddl_columns():
+    """真实 catalog + 真实 DDL 视图列清单（ON 正例数据源）。"""
+    import io
+
+    import yaml
+
+    module = _load_script()
+    catalog_path = (
+        REPO_ROOT / "jty-extensions" / "config" / "semantic_catalog.yaml"
+    )
+    with io.open(catalog_path, encoding="utf-8") as fh:
+        catalog = yaml.safe_load(fh)
+    view_columns: dict = {}
+    for path in (SQL_03, SQL_05):
+        stmts, err = module.parse_statements(path.read_text(encoding="utf-8"))
+        assert stmts is not None, f"{path.name} 解析失败：{err}"
+        for stmt in stmts:
+            name = module.view_name_of_create(stmt)
+            if name:
+                view_columns[name] = module.select_output_columns(stmt)
+    return module, catalog, view_columns
+
+
+def test_catalog_rls_alignment_passes_on_real_sources():
+    """ON：真实 catalog × 真实 DDL → K4 对齐断言全部通过。"""
+    module, catalog, view_columns = _real_catalog_and_ddl_columns()
+    fails = _fingerprints_of(
+        module, lambda _t: module.check_catalog_rls_alignment(catalog, view_columns), ""
+    )
+    assert fails == set(), f"真实数据不得有 K4 对齐失败项：{fails}"
+
+
+def test_catalog_rls_column_missing_in_ddl_is_detected():
+    """OFF（视图缺列→失败）：rls_dept_column 指向 DDL 输出列清单外的列必须被抓住。"""
+    module, catalog, view_columns = _real_catalog_and_ddl_columns()
+    # 合成变体：把业务视图的 DDL 输出列砍掉 dept_id（模拟"视图缺列"真实缺陷形态）
+    broken_columns = dict(view_columns)
+    broken_columns["v_jty_contract_summary"] = [
+        c for c in broken_columns["v_jty_contract_summary"] if c != "dept_id"
+    ]
+    fails = _fingerprints_of(
+        module, lambda _t: module.check_catalog_rls_alignment(catalog, broken_columns), ""
+    )
+    assert "OV-CAT-RLS-COLUMN-IN-DDL" in fails, "RLS 列缺失检测必须可失败"
+    assert "OV-CAT-ACADEMY-RLS-NULL" not in fails  # 该反例不波及互斥断言
+
+
+def test_catalog_academy_view_with_rls_column_is_detected():
+    """OFF（academy 视图带 rls_dept_column→失败）：互斥违例必须被抓住。
+
+    注：变体落在业务视图 v_jty_contract_summary 上（其 DDL 输出含 dept_id），
+    使互斥违例**独立**触发——若落在审计视图上，会连锁触发列存在性断言
+    （审计视图 DDL 输出本就没有 dept_id，这正是裁决 J2 的物理原因）。
+    """
+    module, catalog, view_columns = _real_catalog_and_ddl_columns()
+    broken = dict(catalog)
+    broken_views = dict(broken["allowed_views"])
+    broken_views["v_jty_contract_summary"] = dict(broken_views["v_jty_contract_summary"])
+    broken_views["v_jty_contract_summary"]["academy_only"] = True  # 与非空 rls 列互斥
+    broken["allowed_views"] = broken_views
+    fails = _fingerprints_of(
+        module, lambda _t: module.check_catalog_rls_alignment(broken, view_columns), ""
+    )
+    assert "OV-CAT-ACADEMY-RLS-NULL" in fails, "academy_only 互斥检测必须可失败"
+    assert "OV-CAT-RLS-COLUMN-IN-DDL" not in fails  # 该反例不波及列存在性断言
+
+
+def test_catalog_view_absent_from_ddl_is_detected():
+    """OFF（防断言空转）：catalog 视图在 DDL 中找不到 → 必须失败而非静默跳过。
+
+    实现口径：视图缺失由 OV-CAT-VIEW-IN-DDL **专责记账**，列存在性断言对该
+    视图跳过（避免同一缺陷双份记账）；两者合流都使整体退出码非 0。
+    """
+    module, catalog, view_columns = _real_catalog_and_ddl_columns()
+    broken_columns = {k: v for k, v in view_columns.items() if k != "v_jty_project_progress"}
+    fails = _fingerprints_of(
+        module, lambda _t: module.check_catalog_rls_alignment(catalog, broken_columns), ""
+    )
+    assert "OV-CAT-VIEW-IN-DDL" in fails, "视图缺失于 DDL 必须被抓住（防空转）"
+    assert "OV-CAT-RLS-COLUMN-IN-DDL" not in fails  # 缺失视图由 VIEW-IN-DDL 专责记账
+
+
+def test_load_catalog_rejects_malformed_yaml():
+    """OFF：坏 YAML / 非映射 / 缺 allowed_views → load_catalog 返回 (None, 原因)。"""
+    module = _load_script()
+    for bad_text in ("::: not-yaml [[", "- just\n- a\n- list\n", "foo: bar\n"):
+        catalog, err = module.load_catalog(bad_text)
+        assert catalog is None, f"坏口径必须被拒绝：{bad_text!r}"
+        assert err, "必须给出可定位原因"

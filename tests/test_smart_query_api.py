@@ -310,3 +310,108 @@ def test_validate_does_not_touch_database(client: TestClient, auth_env: str) -> 
     )
     assert response.status_code == 200, response.text
     assert response.json()["ok"] is True
+
+
+# ---------------------------------------------------------------------------
+# Phase 1D 契约 K4：_build_gate 组装口径（库名白名单 + 院级专属表集合）
+# ---------------------------------------------------------------------------
+K4_AUDIT_VIEWS = {
+    "v_jty_daily_chat_metrics",
+    "v_jty_dept_token_usage",
+    "v_jty_kb_asset_summary",
+    "v_jty_audit_events",
+}
+
+
+def test_build_gate_assembles_allowed_databases_from_catalog() -> None:
+    """组装口径 ①：GATE.allowed_databases == {'bisheng'}（catalog 顶层小写归一）。"""
+    module = importlib.import_module("routers.smart_query")
+    assert module.GATE.allowed_databases == {"bisheng"}
+
+
+def test_build_gate_assembles_academy_only_tables_from_catalog() -> None:
+    """组装口径 ②：GATE.academy_only_tables 恰为四个审计视图（裁决 J2）。"""
+    module = importlib.import_module("routers.smart_query")
+    assert set(module.GATE.academy_only_tables) == K4_AUDIT_VIEWS
+
+
+def test_build_gate_rls_column_none_for_academy_views() -> None:
+    """组装口径 ③：院级专属视图在 allowed_tables 中 RLS 列为 None（不参与改写）。"""
+    module = importlib.import_module("routers.smart_query")
+    for view in K4_AUDIT_VIEWS:
+        assert module.GATE.allowed_tables[view] is None, view
+
+
+def test_build_gate_accepts_qualified_table_and_rejects_other_db() -> None:
+    """组装口径 ④（行为联动）：bisheng 前缀放行、other_db 前缀拒绝。"""
+    module = importlib.import_module("routers.smart_query")
+    ok_result = module.GATE.validate_and_rewrite(
+        "SELECT dept_id FROM bisheng.v_jty_contract_summary", allowed_dept_ids=None
+    )
+    assert ok_result.ok is True, ok_result.violations
+    bad_result = module.GATE.validate_and_rewrite(
+        "SELECT dept_id FROM other_db.v_jty_contract_summary", allowed_dept_ids=None
+    )
+    assert bad_result.ok is False
+    assert bad_result.safe_sql is None
+    codes = {v.split(":", 1)[0] for v in bad_result.violations}
+    assert "E_UNAUTHORIZED_TABLE" in codes
+
+
+def test_build_gate_rejects_restricted_scope_on_academy_view() -> None:
+    """组装口径 ⑤（行为联动）：受限视野查审计视图 → E_ACADEMY_ONLY_TABLE。"""
+    module = importlib.import_module("routers.smart_query")
+    result = module.GATE.validate_and_rewrite(
+        "SELECT dept_id FROM v_jty_audit_events", allowed_dept_ids=[3]
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    codes = {v.split(":", 1)[0] for v in result.violations}
+    assert "E_ACADEMY_ONLY_TABLE" in codes
+
+
+def test_build_gate_synthetic_catalog_assembly() -> None:
+    """组装口径 ⑥：合成口径 dict 直喂 _build_gate → 三集合逐一正确（纯函数口径）。"""
+    module = importlib.import_module("routers.smart_query")
+    synthetic_catalog = {
+        "dialect": "mysql",
+        "allowed_databases": ["synthdb"],
+        "allowed_views": {
+            "v_synth_biz": {
+                "rls_dept_column": "dept_id",
+                "pii_denylist_columns": ["synth_pii_a"],
+            },
+            "v_synth_academy": {
+                "rls_dept_column": None,
+                "academy_only": True,
+                "pii_denylist_columns": ["synth_pii_b"],
+            },
+        },
+    }
+    gate = module._build_gate(synthetic_catalog)
+    assert gate.allowed_databases == {"synthdb"}
+    assert set(gate.academy_only_tables) == {"v_synth_academy"}
+    assert gate.allowed_tables == {"v_synth_biz": "dept_id", "v_synth_academy": None}
+    assert gate.pii_denylist == {"synth_pii_a", "synth_pii_b"}
+
+
+def test_build_gate_empty_allowed_databases_fail_closed() -> None:
+    """组装口径 ⑦（Fail-Closed）：catalog 无 allowed_databases → 门禁拒绝一切库限定符。"""
+    module = importlib.import_module("routers.smart_query")
+    synthetic_catalog = {
+        "dialect": "mysql",
+        "allowed_views": {
+            "v_synth_biz": {
+                "rls_dept_column": "dept_id",
+                "pii_denylist_columns": ["synth_pii_a"],
+            },
+        },
+    }
+    gate = module._build_gate(synthetic_catalog)
+    result = gate.validate_and_rewrite(
+        "SELECT dept_id FROM anydb.v_synth_biz", allowed_dept_ids=None
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    codes = {v.split(":", 1)[0] for v in result.violations}
+    assert "E_UNAUTHORIZED_TABLE" in codes

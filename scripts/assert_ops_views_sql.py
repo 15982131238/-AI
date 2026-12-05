@@ -2,13 +2,15 @@
 # -*- coding: utf-8 -*-
 """
 assert_ops_views_sql.py —— B3 门禁断言：只读视图 / 只读账号 / 问数业务视图 SQL 静态验收
-（Phase 1C 分支 deploy）
+（Phase 1C 分支 deploy；Phase 1D 分支 F · 契约 K4 增补 catalog↔DDL 对齐断言）
 
 依据：
   - CLAUDE.md 第 2 节红线 6（看板只读视图 ×4 + 只读账号 jty_audit_ro）
   - CLAUDE.md 第 2 节红线 7（仓库零密钥 / 零真实业务数据）
   - 00_plan.md §3-K2（视图真值：六视图口径，与分支 A semantic_catalog.yaml 对齐）
   - docs/交通院企业AI平台实施方案.md §6.3 关键代码示例 5（只读运营审计视图 DDL）
+  - 00_plan.md §3-K4（Phase 1D：catalog rls_dept_column 非空的列必须出现在对应
+    DDL 视图的 SELECT 列清单中；academy_only 视图的 rls_dept_column 必须为 null）
 
 断言设计（sqlglot 结构断言 + 文本层双口径）：
   1. 三个 SQL 文件逐一用 sqlglot（mysql 方言）解析：解析异常 / None 语句 = 失败；
@@ -21,12 +23,17 @@ assert_ops_views_sql.py —— B3 门禁断言：只读视图 / 只读账号 / �
      DROP 语境仅允许 DROP USER（匿名账号加固）；
   4. 05 号：视图集恰为 2 个问数业务视图；两张合成基表存在且含派单指定列名；
      严禁任何 INSERT（sqlglot 层 + 文本层双检）；两视图输出含 dept_id（RLS 键）；
-  5. 跨文件：6 视图并集恰为 K2 全集。
+  5. 跨文件：6 视图并集恰为 K2 全集；
+  6. 跨文件（Phase 1D 契约 K4）：语义口径文件（semantic_catalog.yaml）与 DDL 的
+     RLS 列对齐 —— rls_dept_column 非空的列必须出现在对应 DDL 视图 SELECT 输出
+     列清单中；academy_only: true 的视图 rls_dept_column 必须为 null；
+     catalog 中每个视图必须能在 DDL 中找到（防断言空转）。
 
 用法（退出码一律重定向落盘后直测，严禁管道取码）：
   python scripts/assert_ops_views_sql.py    # B3：全部通过 → exit 0；任一失败 → exit 1
 
-本脚本只读仓库文件，不写任何文件；第三方依赖仅 sqlglot（30.35.0，总控环境供给）。
+本脚本只读仓库文件，不写任何文件；第三方依赖仅 sqlglot（30.35.0）与 PyYAML
+（均由总控环境供给）。
 """
 
 from __future__ import annotations
@@ -40,6 +47,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 import sqlglot
 import sqlglot.expressions as exp
+
+try:  # PyYAML 为 jty-extensions 既有依赖（routers/smart_query.py 同款）
+    import yaml
+except ImportError:  # pragma: no cover - 环境缺依赖时显式失败（Fail-Closed）
+    yaml = None  # type: ignore[assignment]
 
 # sqlglot 对 GRANT / CREATE USER / REVOKE / DROP USER 会以 Command 兜底并打
 # warning 日志（解析本身成功）；验收只认退出码，抑制 warning 保持输出可读。
@@ -82,6 +94,9 @@ BIZ_TABLE_COLUMNS = {
         "plan_output_wan", "actual_output_wan", "dept_id",
     },
 }
+
+#: 语义口径文件（相对仓库根；Phase 1D 契约 K4 对齐断言的数据源）
+CATALOG_YAML = "jty-extensions/config/semantic_catalog.yaml"
 
 
 # ---------------------------------------------------------------------------
@@ -533,6 +548,97 @@ def check_file_05(text: str) -> list[tuple[str, bool, str]]:
 
 
 # ---------------------------------------------------------------------------
+# 跨文件：语义口径（catalog）↔ DDL 视图列对齐（Phase 1D 契约 K4）
+# ---------------------------------------------------------------------------
+def load_catalog(catalog_text: str) -> tuple[dict | None, str]:
+    """解析语义口径 YAML。依赖缺失 / 解析失败 / 非映射 → (None, 原因)。"""
+    if yaml is None:
+        return None, "PyYAML 不可用（环境缺依赖，Fail-Closed 拒绝断言）"
+    try:
+        catalog = yaml.safe_load(catalog_text)
+    except Exception as exc:  # yaml.YAMLError 及其余解析期异常一律算失败
+        return None, f"{type(exc).__name__}: {exc}"
+    if not isinstance(catalog, dict):
+        return None, "语义口径顶层必须是映射（dict）"
+    if not isinstance(catalog.get("allowed_views"), dict) or not catalog["allowed_views"]:
+        return None, "语义口径缺少非空 allowed_views 映射"
+    return catalog, ""
+
+
+def check_catalog_rls_alignment(
+    catalog: dict,
+    view_columns: dict[str, list[str]],
+) -> list[tuple[str, bool, str]]:
+    """契约 K4 对齐断言（纯函数，便于正反对照测试）：
+
+    1. catalog 中每个视图必须能在 DDL 视图集合中找到（防断言空转）；
+    2. ``rls_dept_column`` 非空的列必须出现在对应 DDL 视图的 SELECT 输出列清单中
+       （RLS 改写依赖该列真实存在于视图输出）；
+    3. ``academy_only: true`` 的视图 ``rls_dept_column`` 必须为 null
+       （裁决 J2：院级专属视图不做 RLS，二者互斥）。
+
+    :param catalog: 语义口径 dict（须含 allowed_views 映射）。
+    :param view_columns: {DDL 视图名: SELECT 输出列名清单}（03+05 合并）。
+    :return: [(指纹, 是否通过, 说明), ...]
+    """
+    items: list[tuple[str, bool, str]] = []
+    allowed_views = catalog["allowed_views"]
+
+    # OV-CAT-ACADEMY-RLS-NULL：academy_only 与非空 rls_dept_column 互斥
+    conflicts: list[str] = []
+    for name, spec in allowed_views.items():
+        if not isinstance(spec, dict):
+            conflicts.append(f"{name}（定义非映射）")
+            continue
+        if spec.get("academy_only") and spec.get("rls_dept_column") is not None:
+            conflicts.append(
+                f"{name}（academy_only=true 但 rls_dept_column={spec.get('rls_dept_column')!r}）"
+            )
+    items.append((
+        "OV-CAT-ACADEMY-RLS-NULL",
+        not conflicts,
+        "academy_only 视图的 rls_dept_column 全部为 null（裁决 J2 互斥口径）"
+        if not conflicts else
+        f"academy_only 视图的 rls_dept_column 必须为 null，违例：{conflicts}",
+    ))
+
+    # OV-CAT-VIEW-IN-DDL：catalog 视图必须能在 DDL 中找到（防断言空转）
+    missing_in_ddl: list[str] = [
+        name for name in allowed_views if name not in view_columns
+    ]
+    items.append((
+        "OV-CAT-VIEW-IN-DDL",
+        not missing_in_ddl,
+        f"catalog 的 {len(allowed_views)} 个视图全部能在 deploy/sql DDL 中找到"
+        if not missing_in_ddl else
+        f"catalog 视图在 DDL 中缺失（无法对齐列清单）：{sorted(missing_in_ddl)}",
+    ))
+
+    # OV-CAT-RLS-COLUMN-IN-DDL：rls_dept_column 非空的列必须在 DDL SELECT 列清单中
+    missing_columns: list[str] = []
+    for name, spec in allowed_views.items():
+        if not isinstance(spec, dict):
+            continue
+        rls_col = spec.get("rls_dept_column")
+        if rls_col is None:
+            continue
+        outs = view_columns.get(name)
+        if outs is None:
+            continue  # 已由 OV-CAT-VIEW-IN-DDL 记失败
+        if str(rls_col) not in outs:
+            missing_columns.append(f"{name} 缺 RLS 列 {rls_col}（DDL 输出列={outs}）")
+    items.append((
+        "OV-CAT-RLS-COLUMN-IN-DDL",
+        not missing_columns,
+        "rls_dept_column 非空的列全部出现在对应 DDL 视图 SELECT 列清单中"
+        if not missing_columns else
+        f"RLS 列必须出现在对应 DDL 视图 SELECT 列清单中，问题：{missing_columns}",
+    ))
+
+    return items
+
+
+# ---------------------------------------------------------------------------
 # CLI 入口
 # ---------------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
@@ -589,6 +695,41 @@ def main(argv: list[str] | None = None) -> int:
             "跨文件", "OV-K2-SIX-VIEWS",
             f"六视图并集必须恰为 {sorted(K2_SIX_VIEWS)}，实际 {sorted(union_views)}",
         ))
+
+    # 跨文件：语义口径 ↔ DDL 视图列对齐（Phase 1D 契约 K4）
+    catalog_path = REPO_ROOT / CATALOG_YAML
+    catalog_exists = catalog_path.is_file()
+    total_items += 1
+    mark = "[OK]  " if catalog_exists else "[FAIL]"
+    print(f"{mark} OV-CAT-FILE-EXISTS {CATALOG_YAML}" + ("" if catalog_exists else "（文件缺失）"))
+    if not catalog_exists:
+        all_fails.append((CATALOG_YAML, "OV-CAT-FILE-EXISTS", f"文件不存在：{catalog_path}"))
+    else:
+        catalog, err = load_catalog(catalog_path.read_text(encoding="utf-8"))
+        total_items += 1
+        ok = catalog is not None
+        mark = "[OK]  " if ok else "[FAIL]"
+        print(f"{mark} OV-CAT-LOAD 语义口径 YAML 解析" + ("" if ok else f"（{err}）"))
+        if not ok:
+            all_fails.append((CATALOG_YAML, "OV-CAT-LOAD", err))
+        else:
+            # 从 03+05 提取 {DDL 视图名: SELECT 输出列清单}
+            ddl_view_columns: dict[str, list[str]] = {}
+            for rel in (SQL_03, SQL_05):
+                stmts, _ = parse_statements(texts.get(rel, ""))
+                if not stmts:
+                    continue
+                for stmt in stmts:
+                    name = view_name_of_create(stmt)
+                    if name:
+                        ddl_view_columns[name] = select_output_columns(stmt)
+            print("\n=== catalog ↔ DDL 对齐（契约 K4）===")
+            for fp, item_ok, msg in check_catalog_rls_alignment(catalog, ddl_view_columns):
+                total_items += 1
+                mark = "[OK]  " if item_ok else "[FAIL]"
+                print(f"{mark} {fp} {msg}")
+                if not item_ok:
+                    all_fails.append((CATALOG_YAML, fp, msg))
 
     print()
     if all_fails:

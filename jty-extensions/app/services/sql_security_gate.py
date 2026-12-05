@@ -15,7 +15,16 @@
    E_WRITE_NODE）。
 4. NATURAL JOIN 全树拦截（E_NATURAL_JOIN）。
 5. 全作用域禁 ``SELECT *`` / ``t.*``（仅豁免 ``COUNT(*)``，E_SELECT_STAR）。
-6. 物理表白名单（剔除 CTE 别名后校验全部 ``exp.Table``，E_UNAUTHORIZED_TABLE）。
+6. 物理表白名单（剔除 CTE 别名后校验全部 ``exp.Table``，E_UNAUTHORIZED_TABLE）；
+   表名比对之外**补库限定符判定**（Phase 1D 契约 K4）：``tbl.db`` 或 ``tbl.catalog``
+   非空时，库名段必须全部落在 ``allowed_databases`` 内；``allowed_databases`` 为
+   ``None`` 或空集时任何库限定符即拒（Fail-Closed）——违规码仍为
+   E_UNAUTHORIZED_TABLE。
+6b. 院级专属视图判定（Phase 1D 契约 K4 / 裁决 J2）：**在违规收集阶段**，若调用方
+   传入受限视野（``allowed_dept_ids is not None``，空列表仍由改写阶段报
+   E_EMPTY_DEPT_SCOPE）而查询命中 ``academy_only_tables`` → 直接拒绝
+   （E_ACADEMY_ONLY_TABLE），绝不进入 RLS 改写（四审计视图收归院级专属，
+   不做行级收敛的降级放行）。
 7. PII 列黑名单（全作用域全部 ``exp.Column``，E_PII_COLUMN）。
 8. 危险函数拦截（覆盖内置 ``exp.Func`` 与未识别 ``exp.Anonymous``，
    E_DANGEROUS_FUNC）。
@@ -53,6 +62,7 @@ CODE_WRITE_NODE = "E_WRITE_NODE"
 CODE_NATURAL_JOIN = "E_NATURAL_JOIN"
 CODE_SELECT_STAR = "E_SELECT_STAR"
 CODE_UNAUTHORIZED_TABLE = "E_UNAUTHORIZED_TABLE"
+CODE_ACADEMY_ONLY_TABLE = "E_ACADEMY_ONLY_TABLE"
 CODE_PII_COLUMN = "E_PII_COLUMN"
 CODE_DANGEROUS_FUNC = "E_DANGEROUS_FUNC"
 CODE_EMPTY_DEPT_SCOPE = "E_EMPTY_DEPT_SCOPE"
@@ -78,6 +88,8 @@ DANGEROUS_FUNCTIONS: frozenset[str] = frozenset(
         "sleep", "benchmark", "load_file", "utl_file", "pg_read_file",
         "pg_ls_dir", "query_to_xml", "dblink", "xp_cmdshell", "sys_eval",
         "exec", "execute", "extractvalue", "updatexml",
+        # Phase 1D 契约 K4 增补：时间盲注（PG）与 MySQL/PG 锁等待类挂死函数
+        "pg_sleep", "get_lock", "is_free_lock", "release_lock",
     }
 )
 
@@ -142,6 +154,12 @@ class SQLSecurityGate:
         值为 ``None`` 表示该表参与白名单但**不**参与 RLS 行级改写。
     :param pii_denylist: PII 列黑名单（大小写不敏感）。
     :param max_limit: 强制行数上限（红线 6：500）。
+    :param allowed_databases: 允许出现的库名集合（小写比对；Phase 1D 契约 K4）。
+        ``None`` 或空集 = 不允许任何库限定符（``tbl.db`` 或 ``tbl.catalog`` 非空
+        即拒），Fail-Closed；缺省 ``None``。
+    :param academy_only_tables: 院级专属表集合（Phase 1D 契约 K4 / 裁决 J2）。
+        受限视野（``allowed_dept_ids is not None``）查询命中即拒
+        （E_ACADEMY_ONLY_TABLE）；缺省 ``None`` = 无院级专属表。
     """
 
     def __init__(
@@ -150,6 +168,8 @@ class SQLSecurityGate:
         allowed_tables: dict[str, str | None],
         pii_denylist: set[str],
         max_limit: int = 500,
+        allowed_databases: set[str] | None = None,
+        academy_only_tables: set[str] | None = None,
     ) -> None:
         self.dialect = dialect
         #: 全部键统一小写，比对时也统一小写（大小写不敏感白名单）
@@ -159,6 +179,14 @@ class SQLSecurityGate:
         }
         self.pii_denylist: set[str] = {c.lower() for c in pii_denylist}
         self.max_limit = int(max_limit)
+        #: 库名白名单（小写归一）；None/空集 = 拒绝一切库限定符（Fail-Closed）
+        self.allowed_databases: set[str] | None = (
+            {str(d).lower() for d in allowed_databases} if allowed_databases else None
+        )
+        #: 院级专属表集合（小写归一）；None 归一为空集 = 无该约束
+        self.academy_only_tables: frozenset[str] = frozenset(
+            str(t).lower() for t in (academy_only_tables or ())
+        )
 
     # ------------------------------------------------------------------
     # 主入口
@@ -231,7 +259,7 @@ class SQLSecurityGate:
                     f"{CODE_SELECT_STAR}: 禁止使用 SELECT *，请显式指定查询字段"
                 )
 
-        # -- 6) 物理表白名单（剔除 CTE 别名）---------------------------------
+        # -- 6) 物理表白名单（剔除 CTE 别名；表名之外补库限定符判定）---------
         cte_names = {
             cte.alias_or_name.lower() for cte in ast.find_all(exp.CTE) if cte.alias_or_name
         }
@@ -242,12 +270,42 @@ class SQLSecurityGate:
             if not tname or tname in cte_names:
                 continue
             physical_tables.add(tname)
+            # 库限定符判定（Phase 1D 契约 K4）：db/catalog 任一段非空即须逐段
+            # 落在 allowed_databases 内（小写比对）；None/空集 = 任何库限定符即拒
+            qualified_name = ".".join(
+                part for part in ((tbl.catalog or ""), (tbl.db or ""), (tbl.name or "")) if part
+            )
+            db_ok = True
+            if (tbl.db or "").strip() or (tbl.catalog or "").strip():
+                if not self.allowed_databases:
+                    db_ok = False
+                    violations.append(
+                        f"{CODE_UNAUTHORIZED_TABLE}: 禁止使用库限定符（未配置允许库名）: "
+                        f"{qualified_name}"
+                    )
+                else:
+                    for part in ((tbl.catalog or "").lower(), (tbl.db or "").lower()):
+                        if part and part not in self.allowed_databases:
+                            db_ok = False
+                            violations.append(
+                                f"{CODE_UNAUTHORIZED_TABLE}: 库名不在允许清单内: {qualified_name}"
+                            )
+                            break
             if tname not in self.allowed_tables:
                 violations.append(
                     f"{CODE_UNAUTHORIZED_TABLE}: 访问未授权数据表/视图: {tbl.name}"
                 )
-            else:
+            elif db_ok:
                 target_table_nodes.append(tbl)
+
+        # -- 6b) 院级专属视图判定（违规收集阶段，绝不进入 RLS 改写）----------
+        #    受限视野 = allowed_dept_ids is not None（空列表由改写阶段报
+        #    E_EMPTY_DEPT_SCOPE，此处不提前拦截空列表自身）；命中即整体拒绝。
+        if allowed_dept_ids is not None and self.academy_only_tables:
+            for tname in sorted(physical_tables & self.academy_only_tables):
+                violations.append(
+                    f"{CODE_ACADEMY_ONLY_TABLE}: 院级专属数据视图仅限院级视野访问: {tname}"
+                )
 
         # -- 7) 全作用域 PII 列黑名单 ----------------------------------------
         for col in ast.find_all(exp.Column):

@@ -72,12 +72,15 @@ ASK_NOT_READY_MESSAGE = (
 # ---------------------------------------------------------------------------
 # 语义口径加载与门禁构建（模块级 Fail-Closed：配置损坏 = 启动失败）
 # ---------------------------------------------------------------------------
-def _load_catalog() -> dict[str, Any]:
-    """加载语义口径文件并做契约 K2 最小形态校验（缺失/损坏即抛异常）。"""
-    if not CATALOG_PATH.is_file():
-        raise FileNotFoundError(f"语义口径文件缺失: {CATALOG_PATH}")
-    with io.open(CATALOG_PATH, encoding="utf-8") as fh:
-        catalog = yaml.safe_load(fh)
+def _validate_catalog(catalog: dict[str, Any]) -> None:
+    """契约 K2/K4 形态校验（Fail-Closed：任一不满足即抛异常 = 加载失败）。
+
+    Phase 1D 新增两条：
+    - 「academy_only 与非空 rls_dept_column 互斥」——院级专属视图不做 RLS，
+      两者并存即口径矛盾，拒绝加载；
+    - ``allowed_databases`` 出现时必须是非空字符串列表（缺省/None = 门禁拒绝
+      一切库限定符，方向仍为 Fail-Closed）。
+    """
     if not isinstance(catalog, dict):
         raise ValueError("语义口径文件顶层必须是映射（dict）")
     if catalog.get("version") != CATALOG_VERSION:
@@ -88,6 +91,17 @@ def _load_catalog() -> dict[str, Any]:
         raise ValueError(
             f"语义口径 dialect 必须恰为 {CATALOG_DIALECT!r}，实际 {catalog.get('dialect')!r}"
         )
+    if "allowed_databases" in catalog and catalog.get("allowed_databases") is not None:
+        dbs = catalog["allowed_databases"]
+        if (
+            not isinstance(dbs, list)
+            or not dbs
+            or not all(isinstance(d, str) and d.strip() for d in dbs)
+        ):
+            raise ValueError(
+                "语义口径 allowed_databases 必须是非空字符串列表，"
+                f"实际 {dbs!r}"
+            )
     allowed_views = catalog.get("allowed_views")
     if not isinstance(allowed_views, dict) or not allowed_views:
         raise ValueError("语义口径 allowed_views 必须是非空映射")
@@ -98,23 +112,47 @@ def _load_catalog() -> dict[str, Any]:
             raise ValueError(f"视图 {view_name} 缺少 rls_dept_column")
         if not view_spec.get("pii_denylist_columns"):
             raise ValueError(f"视图 {view_name} 缺少 pii_denylist_columns")
+        if view_spec.get("academy_only") and view_spec.get("rls_dept_column") is not None:
+            raise ValueError(
+                f"视图 {view_name} 的 academy_only 与非空 rls_dept_column 互斥"
+                "（院级专属视图不做 RLS，契约 K4 Fail-Closed）"
+            )
+
+
+def _load_catalog() -> dict[str, Any]:
+    """加载语义口径文件并做契约 K2/K4 形态校验（缺失/损坏即抛异常）。"""
+    if not CATALOG_PATH.is_file():
+        raise FileNotFoundError(f"语义口径文件缺失: {CATALOG_PATH}")
+    with io.open(CATALOG_PATH, encoding="utf-8") as fh:
+        catalog = yaml.safe_load(fh)
+    _validate_catalog(catalog)
     return catalog
 
 
 def _build_gate(catalog: dict[str, Any]) -> SQLSecurityGate:
-    """从语义口径构建门禁：表白名单 + 全视图 PII 黑名单并集（契约 K1/K2）。"""
+    """从语义口径构建门禁：表白名单 + PII 黑名单并集 + 库名白名单 +
+    院级专属表集合（契约 K1/K2/K4）。"""
     allowed_tables: dict[str, str | None] = {}
     pii_union: set[str] = set()
+    academy_only_tables: set[str] = set()
     for view_name, view_spec in catalog["allowed_views"].items():
         rls_col = view_spec.get("rls_dept_column")
         allowed_tables[str(view_name)] = None if rls_col is None else str(rls_col)
+        if view_spec.get("academy_only"):
+            academy_only_tables.add(str(view_name))
         for col in view_spec.get("pii_denylist_columns") or []:
             pii_union.add(str(col))
+    allowed_databases_raw = catalog.get("allowed_databases")
+    allowed_databases = (
+        {str(d) for d in allowed_databases_raw} if allowed_databases_raw else set()
+    )
     return SQLSecurityGate(
         dialect=str(catalog["dialect"]),
         allowed_tables=allowed_tables,
         pii_denylist=pii_union,
         max_limit=MAX_LIMIT,
+        allowed_databases=allowed_databases,
+        academy_only_tables=academy_only_tables,
     )
 
 
