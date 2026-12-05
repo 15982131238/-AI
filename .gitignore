@@ -39,6 +39,10 @@ dist/
 build/
 .vite/
 *.tsbuildinfo
+# 前端 lockfile 不入库（1C OPS-J10 / 1D J3 裁决：依赖树由包管理器按锁文件重装，锁文件不入库）
+apps/*/pnpm-lock.yaml
+apps/*/package-lock.json
+apps/*/yarn.lock
 
 # ---- 日志与临时文件 ----
 *.log

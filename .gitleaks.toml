@@ -36,11 +36,21 @@ tags = ["jty", "shudao", "bisheng", "secret", "phase0"]
 #   - tests/fixtures/synthetic_*：脱敏合成测试数据（含其子目录）
 #   - .workflow/：批次运行产物与 worktree 工作区目录，属流程元数据非源码，
 #     其内的历史命中不作为本仓源码密钥（批次 20261129-1230-phase1b D-4）
+#   - bisheng/：上游 BISHENG v3.0.2 只读基座的本地 clone（批次 20261205-1710-phase1d
+#     K10/J12 门禁豁免类变更，特此留痕：评审员与用户已/将知悉）。三条理由：
+#       ① .gitignore 已排除该目录 → 永不入库，`gitleaks git` 扫已提交历史不触达；
+#       ② 其内命中（1D 预检 120 处：features 71 / src 46 / scripts 2 / docs 1）经
+#         1C M-12 源码级定性均属上游自带测试夹具/示例/上游安全设计，与本仓源码无关；
+#       ③ 与 .workflow/ 同类处理：本地扫描噪音，非本仓密钥风险。
+#     正则 ^bisheng/ 精确锚定该目录（不外溢仓库其他路径，反向实证见派单 D5-c）；
+#     路径分隔符形态经 gitleaks v8.30.1 实测：dir 模式下命中路径报告为正斜杠
+#     （bisheng/canary/...），故 ^bisheng/ 形态成立（1D D5-a/b 正反对照）。
 # ---------------------------------------------------------------------------
 [allowlist]
-description = "纯占位符示例文件、脱敏合成测试数据与 .workflow 流程元数据（CLAUDE.md 红线 7）"
+description = "纯占位符示例文件、脱敏合成测试数据、.workflow 流程元数据与 bisheng/ 上游只读基座（CLAUDE.md 红线 7）"
 paths = [
   '''(^|/)\.env\.example$''',
   '''(^|/)tests/fixtures/synthetic_''',
   '''^\.workflow/''',
+  '''^bisheng/''',
 ]
