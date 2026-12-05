@@ -6,6 +6,10 @@ phase0_audit.py —— Phase 0 安全基座审计脚本（纯标准库 / 单文�
 职责（对应 CLAUDE.md 红线 1 / 红线 7 的 Phase 0 三 CVE 核验辅助）：
   1. --source-dir <目录>   源码模式：启发式扫描 BISHENG 源码中"硬编码默认 jwt_secret 赋值"，
                            对应 CVE-2026-130840（硬编码 JWT 密钥）防护状态核验辅助。
+                           K9（批次 20261205-1710-phase1d）：测试目录 / 测试夹具文件中的
+                           硬编码默认值降为「提示」（reason=test_fixture_default），保留原
+                           命中位置（透明不隐藏）；路径特征一律相对 --source-dir 解析。
+                           非测试路径的硬编码默认值仍判高危，--strict 仍退出 2。
   2. --openapi <url|文件>  解析 openapi.json，输出"执行类高危路由清单"，识别
                            /api/v2/workflow/invoke、/api/v2/workflow/stop（CVE-2026-135211 核验辅助）、
                            knowledge/file_bbox（CVE-2026-111363 IDOR 核验辅助）以及
@@ -36,7 +40,7 @@ import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -79,6 +83,58 @@ SKIP_DIR_NAMES = {
 }
 # 单文件读取上限（避免误扫巨型产物文件拖慢审计）
 MAX_SCAN_FILE_BYTES = 1 * 1024 * 1024
+
+# ---------------------------------------------------------------------------
+# K9（批次 20261205-1710-phase1d）：测试目录 / 测试夹具文件降级特征集。
+# 判据一律使用「相对 --source-dir 的被扫树内部路径」（posix 风格），绝不用
+# 绝对路径——否则本仓自己的合成样本树（物理上位于 tests/fixtures/ 之下）里
+# 的"非测试路径硬编码默认值"正例会被绝对路径特征连带降级，正向对照失效
+# （00_plan.md §3 K9 / J14-②）。特征集（任一命中即视为测试夹具默认值）：
+#   ① 相对路径的目录段含 tests 或 test 段（整段精确匹配，非子串）；
+#   ② 文件名为 test_*.py / *_test.py / conftest.py；
+#   ③ 位于 fixtures/ 目录段下且文件名含 mock 或 fixture。
+# 定性依据（1C M-12 / J7）：上游测试工厂函数的参数默认值（如
+# test/fixtures/mock_services.py 的 create_mock_settings(jwt_secret="test-secret-key)")
+# 仅用于测试期 monkeypatch，不进入生产配置，属扫描误报，降为提示。
+# ---------------------------------------------------------------------------
+TEST_FIXTURE_DIR_SEGMENTS = frozenset({"tests", "test"})
+TEST_FIXTURE_FILENAME_PREFIXES = ("test_",)
+TEST_FIXTURE_FILENAME_SUFFIXES = ("_test.py",)
+TEST_FIXTURE_EXACT_FILENAMES = frozenset({"conftest.py"})
+FIXTURE_DIR_SEGMENT = "fixtures"
+FIXTURE_FILENAME_HINTS = ("mock", "fixture")
+
+
+def is_test_fixture_relpath(rel_path_posix: str) -> bool:
+    """判定相对 --source-dir 的 posix 路径是否属于测试目录 / 测试夹具文件。
+
+    :param rel_path_posix: 相对 --source-dir 的路径（正斜杠分隔），如
+                           ``src/backend/test/fixtures/mock_services.py``。
+    :return: True = 命中 K9 特征集（降级为提示）。
+    """
+    parts = PurePosixPath(rel_path_posix).parts
+    if not parts:
+        return False
+    dir_parts, file_name = parts[:-1], parts[-1]
+
+    # ① 目录段 tests/ 或 test/（整段精确匹配：latest/、attest/ 等子串不命中）
+    if TEST_FIXTURE_DIR_SEGMENTS.intersection(dir_parts):
+        return True
+    # ② 文件名形态 test_*.py / *_test.py / conftest.py
+    if file_name.startswith(TEST_FIXTURE_FILENAME_PREFIXES):
+        return True
+    if file_name.endswith(TEST_FIXTURE_FILENAME_SUFFIXES):
+        return True
+    if file_name in TEST_FIXTURE_EXACT_FILENAMES:
+        return True
+    # ③ fixtures/ 目录段下且文件名含 mock 或 fixture
+    if FIXTURE_DIR_SEGMENT in dir_parts and any(h in file_name for h in FIXTURE_FILENAME_HINTS):
+        return True
+    return False
+
+
+#: 会被 K9 降级的既有 reason（硬编码默认值 / 空字符串默认值——两者都属"默认值"）
+DOWNGRADEABLE_REASONS = frozenset({"hardcoded_default_value", "empty_default_value"})
 
 # ---------------------------------------------------------------------------
 # OpenAPI 执行类高危路由模式表（派单契约要求覆盖的模式 + 红线 3 的 Web 技能面）
@@ -177,7 +233,17 @@ def looks_like_placeholder(value: str) -> bool:
 # 1) CVE-2026-130840：源码扫描
 # ---------------------------------------------------------------------------
 def classify_secret_literal(value: str) -> tuple[str, str]:
-    """对已提取的字符串字面量分级：非空 = 高危硬编码；空串 = 中危空默认。"""
+    """对已提取的字符串字面量分级：非空 = 高危硬编码；空串 = 中危空默认。
+
+    空字符串默认（empty_default_value）定级 medium 而非 high 的理由
+    （1C M-12 / J7 定性：上游安全设计）：上游 v3.0.2 的
+    ``core/config/settings.py`` 为 ``jwt_secret: str = ""`` 显式注释
+    "F072: no shipped default"，运行时由
+    ``user/domain/services/jwt_secret.py#resolve_jwt_secret()`` 兜底——
+    优先取 YAML 显式配置，公开遗留默认值（LEGACY_JWT_SECRETS）被忽略，
+    否则首启生成 48 字节随机密钥并持久化到 config 表。空默认不构成
+    "公开已知密钥"，故只提示部署方确认注入，不计高危。
+    """
     if value == "":
         return "medium", "empty_default_value"
     return "high", "hardcoded_default_value"
@@ -223,10 +289,17 @@ def analyze_value_expr(expr: str) -> tuple[str, str, str | None]:
 
 
 def scan_source_dir(source_dir: Path) -> dict[str, Any]:
-    """递归扫描源码目录，输出 jwt_secret 硬编码发现清单（单行启发式）。"""
+    """递归扫描源码目录，输出 jwt_secret 硬编码发现清单（单行启发式）。
+
+    K9：测试目录 / 测试夹具文件中的硬编码默认值降为「提示」
+    （reason=test_fixture_default），保留原命中位置与原定级（透明不隐藏）；
+    判据路径一律相对 --source-dir 解析。
+    """
     findings: list[dict[str, Any]] = []
     scanned_files = 0
     skipped_files = 0
+    downgraded_count = 0
+    source_dir = source_dir.resolve()
 
     for root, dir_names, file_names in os.walk(source_dir):
         # 原位剪枝：不进入忽略目录（含 data/ backups/ 等真实资料目录）
@@ -236,6 +309,8 @@ def scan_source_dir(source_dir: Path) -> dict[str, Any]:
             if suffix not in SCAN_SUFFIXES:
                 continue
             file_path = Path(root) / file_name
+            # K9：路径特征一律相对 --source-dir 解析（被扫树内部路径）
+            rel_path_posix = file_path.relative_to(source_dir).as_posix()
             try:
                 if file_path.stat().st_size > MAX_SCAN_FILE_BYTES:
                     skipped_files += 1
@@ -270,15 +345,30 @@ def scan_source_dir(source_dir: Path) -> dict[str, Any]:
                         })
                     # env 注入与无默认值 Field：视为已防护，不产出条目
                     continue
+                entry_note = "源码存在硬编码默认 jwt_secret 赋值（单行启发式）"
+                entry_severity = severity
+                entry_reason = reason
+                # --- K9 降级判定：仅对"默认值类"发现、且相对路径命中测试夹具特征 ---
+                if reason in DOWNGRADEABLE_REASONS and is_test_fixture_relpath(rel_path_posix):
+                    downgraded_count += 1
+                    entry_severity = "info"
+                    entry_reason = "test_fixture_default"
+                    entry_note = (
+                        "测试目录/测试夹具文件中的默认值：按 K9（1C M-12 / J7 定性）降为提示，"
+                        f"原定级 {severity}（{reason}）已保留，原命中位置未隐藏"
+                    )
                 findings.append({
                     "file": str(file_path),
+                    "file_rel": rel_path_posix,
                     "line_no": line_no,
                     "key": key,
-                    "severity": severity,
-                    "reason": reason,
+                    "severity": entry_severity,
+                    "reason": entry_reason,
+                    "original_severity": severity if entry_severity != severity else None,
+                    "original_reason": reason if entry_reason != reason else None,
                     "cve": "CVE-2026-130840",
                     "value_masked": mask_secret(literal) if literal is not None else None,
-                    "note": "源码存在硬编码默认 jwt_secret 赋值（单行启发式）",
+                    "note": entry_note,
                 })
 
     high_count = sum(1 for f in findings if f["severity"] == "high")
@@ -294,6 +384,7 @@ def scan_source_dir(source_dir: Path) -> dict[str, Any]:
             "high": high_count,
             "medium": medium_count,
             "info": len(findings) - high_count - medium_count,
+            "test_fixture_downgraded": downgraded_count,
         },
     }
 
@@ -589,7 +680,8 @@ def print_summary(report: dict[str, Any], report_path: str | None) -> None:
         print(
             f"  源码扫描: 文件 {source_scan['scanned_files']} 个, "
             f"jwt_secret 发现 {summary['total']} 条 "
-            f"(高危 {summary['high']} / 中危 {summary['medium']} / 提示 {summary['info']})"
+            f"(高危 {summary['high']} / 中危 {summary['medium']} / 提示 {summary['info']}；"
+            f"其中测试夹具降级 {summary.get('test_fixture_downgraded', 0)} 条)"
         )
     openapi_check = report.get("openapi_check")
     if openapi_check:
