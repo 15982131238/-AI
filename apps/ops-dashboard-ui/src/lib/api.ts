@@ -1,15 +1,17 @@
 /**
  * src/lib/api.ts —— 数据 API 薄封装（原生 fetch，K3 契约）
  *
- * 红线 4（双前端铁律）：apps/* 统一原生 fetch 自写薄封装，严禁引入 client 端
- * （状态库 + ~/api/*）或 platform 端（状态库 + @/controllers/API/*）的混用形态，
- * 亦不引入任何第三方请求库；E05 断言按词级扫描，本文件注释亦不出现禁词字面量。
+ * 红线 4（双前端铁律）：apps/* 统一原生 fetch 自写薄封装；严禁引入 BISHENG 双前端
+ * （client 端与 platform 端）各自的状态库与请求封装层，亦不引入任何第三方请求库。
+ * E05 断言按词级扫描，本文件注释亦不出现禁词字面量，故此处只作文字描述、不抄写其路径。
  *
  * K3：看板经同域 Nginx 调 GET /ext-api/v1/audit/views/{view_name}，
  * view_name ∈ 4 个只读审计视图白名单；响应 {columns, rows, truncated}。
+ * 本文件与 src/lib/types.ts 是看板内仅有的两个「技术词汇」文件：报错文案仅供浏览器
+ * 控制台排查，界面层不得把 error 文本直接展示给用户（docs/ui-spec.md 第 6 节第 8 条）。
  */
 
-import type { AuditViewName, AuditViewResponse, AuditViewRow } from './types';
+import type { AuditViewCell, AuditViewName, AuditViewResponse, AuditViewRow } from './types';
 
 /** K3 审计视图 API 路径（同域相对路径，由 Nginx 反代至 jty-extensions） */
 export const AUDIT_VIEWS_BASE_PATH = '/ext-api/v1/audit/views/';
@@ -104,9 +106,32 @@ export function pickText(row: AuditViewRow, keys: readonly string[]): string | n
     if (typeof cell === 'string' && cell.trim() !== '') {
       return cell;
     }
-    if (typeof cell === 'number' || typeof cell === 'boolean') {
+    if (cell === 'number' || cell === 'boolean') {
       return String(cell);
     }
   }
   return null;
+}
+
+/**
+ * 单元格 → 结构化详情：仅接受「对象形态」的文本，空值、解析失败或非对象一律返回 null。
+ * Fail-Closed：解析不出的内容绝不原样透出，界面层只展示白名单内已中文化的字段。
+ */
+export function parseDetailObject(cell: AuditViewCell | undefined): Record<string, unknown> | null {
+  if (typeof cell !== 'string') {
+    return null;
+  }
+  const text = cell.trim();
+  if (text === '') {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
