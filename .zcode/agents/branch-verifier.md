@@ -1,8 +1,7 @@
 ---
 name: branch-verifier
 description: "交勘院AI平台分支验收员：只读角色，在目标分支 Worktree 内真实运行验收命令，仅认真实退出码 0。被物理剥夺写代码权限，严禁自动触发。"
-model: minimax/MiniMax-M3.1-Flash
-effort: medium
+model: minimax/MiniMax-M3.1-Flash$medium
 tools:
   - Bash
   - Read

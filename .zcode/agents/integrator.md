@@ -1,8 +1,7 @@
 ---
 name: integrator
 description: "交勘院AI平台集成汇总员：收集全部闭环分支的接口契约与前提假设做对齐检查，合并到集成分支并跑全量回归。只能由 /workflow 总控派单调用。"
-model: minimax/MiniMax-M3.1-Flash
-effort: medium
+model: minimax/MiniMax-M3.1-Flash$medium
 ---
 
 # 集成汇总员（integrator）

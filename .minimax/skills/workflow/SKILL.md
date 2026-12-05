@@ -141,6 +141,12 @@ git worktree add .workflow/worktrees/branch-<批次短名>-<分支名> -b branch
 ⑩ **上游工具输出形态以实测为准**：gitleaks/bandit 等工具的实际输出格式（如 SCANNED_BYTES 的 `scanned ~N bytes` 形态）以本机实测为准，派单字面仅作兼容形态；执行员实测偏差一律上报备案（J9 先例）。
 ⑪ **命令表标注禁止复合形态**：每条命令的「已实跑 / 新增产物命令」标注必须唯一，复合标注拆两行分别标注（Phase 1C 提醒级发现：C1 复合标注）。
 ⑫ **待办移交**：`workflow_sync.py --check` 应增加「frontmatter tools ⊆ 运行时注册表」断言（Phase 1C J10/J12 根因防复发）——属工具代码改动，**严禁总控绕过闭环自改**，登记为下一批首个微任务。
+⑬ **角色文件写法随运行时而变，每批开工先派探针**（Phase 1D 实例）：
+   - ZCode 运行时：档位拼在 `model` 字段里（`model: <provider>/<model>$<level>`，如 `minimax/MiniMax-M3.1-Flash$medium`）；**`effort:` 键不被识别**，缺档位时启动即报 `No reasoning level selected [reasoning-level-missing]`。
+   - MCode 运行时：档位用独立的 `effort:` 键。两套写法冲突时以**当前所用运行时**为准（用模型列表工具核对目录内实际存在的键与档位）。
+   - 模型目录会变：Phase 1D 发现 `minimax/MiniMax-M3` 已不在目录（被 `MiniMax-M4` 取代），凡声明失效键的角色一律 `Model ... is unavailable`。
+   - **角色定义在会话启动时缓存**：会话中途改角色文件**不生效**（模型、档位、工具名皆然）。修正后须由**新会话**的探针实例实测确认。
+   - **降级路径**（探针启动失败且本批必须推进时）：改用内置通用类型（`general-purpose`）代执行，把对应 `.zcode/agents/<角色>.md` 的**正文全文内联**进派单；只读角色（验收/评审/终审）另加强制补偿控制——①派单置顶禁写纪律（禁改被测树、禁 git 写操作）；②开工与收工各算一次被测树指纹（`git status --porcelain`、`git diff`、`git diff --cached` 三者哈希）并写入报告，必须一致；③总控独立复算指纹；④终审抽验。裁决表须登记「物理只读隔离失效，以指纹补偿」。
 
 ## 5. 验收（Step 5）→ `task(agent_name="branch-verifier")`
 
@@ -222,18 +228,17 @@ cd .workflow/worktrees/<分支> && git add -A && git diff --cached --name-only &
 
 ## 10. 模型阶梯（本环境映射）
 
-| 角色 | 配置文件（真源） | MCode agent_name | 模型档位（MCode 目录键） |
+| 角色 | 配置文件（真源） | MCode agent_name | 模型与档位（以模型列表工具的当前目录为准） |
 |---|---|---|---|
 | 总控 | .zcode/skills/workflow/SKILL.md | — | 主会话模型 |
-| 分支执行员 branch-executor | .zcode/agents/branch-executor.md | branch-executor | `minimax/MiniMax-M3.1-Flash` effort=medium（快、省） |
-| 分支验收员 branch-verifier | .zcode/agents/branch-verifier.md | branch-verifier | `minimax/MiniMax-M3.1-Flash` effort=medium（只读工具） |
-| 集成汇总员 integrator | .zcode/agents/integrator.md | integrator | `minimax/MiniMax-M3.1-Flash` effort=medium |
-| 高阶攻坚员 escalation-solver | .zcode/agents/escalation-solver.md | escalation-solver | `minimax/MiniMax-M3`（高档，M3 无 effort 档位） |
-| 代码评审员 code-reviewer | .zcode/agents/code-reviewer.md | code-reviewer | `minimax/MiniMax-M3`（只读工具） |
-| 终审与审计员 final-auditor | .zcode/agents/final-auditor.md | final-auditor | `minimax/MiniMax-M3`（只读工具） |
+| 分支执行员 branch-executor | .zcode/agents/branch-executor.md | branch-executor | `minimax/MiniMax-M3.1-Flash$medium`（快、省） |
+| 分支验收员 branch-verifier | .zcode/agents/branch-verifier.md | branch-verifier | `minimax/MiniMax-M3.1-Flash$medium`（只读工具） |
+| 集成汇总员 integrator | .zcode/agents/integrator.md | integrator | `minimax/MiniMax-M3.1-Flash$medium` |
+| 高阶攻坚员 escalation-solver | .zcode/agents/escalation-solver.md | escalation-solver | `minimax/MiniMax-M4$xhigh`（高档） |
+| 代码评审员 code-reviewer | .zcode/agents/code-reviewer.md | code-reviewer | `minimax/MiniMax-M4$high`（只读工具） |
+| 终审与审计员 final-auditor | .zcode/agents/final-auditor.md | final-auditor | `minimax/MiniMax-M4$high`（只读工具） |
 
-**模型键约束**：MCode 只认 `<provider>/<model>` 形态的目录键（如 `minimax/MiniMax-M3.1-Flash`）。旧 ZCode 运行时的 `account:zai-individual-coding-plan/GLM-5.3-Flash$high` 一类键在本运行时**不在目录内**，会导致派单直接失败（`Model ... is unavailable in the current catalog`）。改模型键后必须重跑 `python scripts/workflow_sync.py --sync` 投影到 MCode Agent 目录。
-**effort 约束**：`effort` 档位仅 **M3.1-Flash** 支持（`Invalid model thinking.effort`）；**M3 不接受 effort 声明**，高档角色只能声明 `model: minimax/MiniMax-M3` 而不得写 `effort:`。
+**模型键与档位写法（Phase 1D 修订，详见 §4.4-⑬）**：上表为 **ZCode 运行时**口径——档位以 `$<level>` 后缀拼在 `model` 字段里，不写 `effort:` 键（ZCode 不识别该键，缺档位即启动失败）。MCode 运行时改用 `model: <provider>/<model>` + 独立 `effort:` 键（M3/M4 系不接受 `effort:`）。开工前必须用模型列表工具核对两件事：①键仍在目录内（Phase 1D 实测 `minimax/MiniMax-M3` 已被 `MiniMax-M4` 取代）；②档位值在该模型的档位列表内。改模型键后必须重跑 `python scripts/workflow_sync.py --sync` 投影到 MCode Agent 目录。上表写法在本会话内无法验证（角色定义启动时缓存），**以新会话探针实测为准**。
 
 ## 11. 总控禁止事项（违反即失败）
 
