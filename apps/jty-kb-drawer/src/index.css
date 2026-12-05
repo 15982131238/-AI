@@ -7,8 +7,8 @@
 
 /*
  * 本文件不再本地 :root 定义色值；一切颜色经共享令牌 CSS 变量引用。
- * 变量名自 Phase 1C（K7 契约）起统一为 --jty-topbar / --jty-canvas / --jty-bg-ice /
- * --jty-text-sub / --jty-sync-green 等共享令牌名，与 apps/ops-dashboard-ui 同源。
+ * 变量名以 docs/ui-spec.md 第 1 节设计 Token 表为准（Phase 1D 契约 K1：
+ * 此前偏离命名的旧变量已统一回归规范名），与 apps/ops-dashboard-ui 同源。
  */
 html,
 body,
@@ -18,7 +18,7 @@ body,
 
 body {
   margin: 0;
-  background-color: var(--jty-canvas);
+  background-color: var(--jty-bg-canvas);
   color: var(--jty-text-main);
   font-family: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
   /* 硬验收：无横向滚动条 */
@@ -27,7 +27,7 @@ body {
 
 .jty-btn-primary {
   background-color: var(--jty-primary);
-  color: var(--jty-canvas);
+  color: var(--jty-bg-canvas);
   border: 1px solid var(--jty-primary);
   border-radius: 4px;
 }
@@ -38,7 +38,7 @@ body {
 }
 
 .jty-card {
-  background-color: var(--jty-canvas);
+  background-color: var(--jty-bg-canvas);
   border: 1px solid var(--jty-border);
   border-radius: 4px;
 }

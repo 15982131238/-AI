@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-assert_ops_dashboard_ui.py —— 分支 D（branch-1c-opsui）审计看板前端静态验收断言脚本
+assert_ops_dashboard_ui.py —— 审计看板前端（apps/ops-dashboard-ui）静态验收断言脚本
+
+批次沿革：Phase 1C 分支 D（branch-1c-opsui）建立；Phase 1D 分支 A（branch-1d-opsui）增强
+（00_plan.md §2 分支 A、§4.1 A1~A7：K1 十二变量、零技术术语词表、字号下限）。
 
 依据：
   - CLAUDE.md 第 2 节红线 4（双前端铁律：apps/* 统一 React+TS+Vite+Tailwind+ECharts，
     严禁引入 Recoil/Zustand/请求封装混用）、红线 6（只读视图）、红线 7（仓库安全）；
   - CLAUDE.md 第 3 节 UI 硬规则（色板锁定 / 严禁渐变花哨卡片与色板外杂色）；
-  - docs/ui-spec.md 第 1 节色板、第 4 节 B 布局、第 6 节硬验收清单；
+  - docs/ui-spec.md 第 1 节色板（令牌名逐字）、第 4 节 B 布局落地口径、第 6 节硬验收清单
+    （第 8 条零技术术语、第 9 条字号下限）；
   - 00_plan.md §3-K3（GET /ext-api/v1/audit/views/{view_name} → {columns, rows, truncated}）
-    与 §3-K7（jty-tokens.css 十个 CSS 变量名与色值逐字锁定）。
+    与 §3-K1（jty-tokens.css 恰 12 个 CSS 变量，名称与色值逐字锁定，旧名 apps/ 下零残留）。
 
 断言分区（指纹前缀）：
-  A 结构必须文件      B K7 十变量恰一次    C 两应用 import 共享令牌
-  D 依赖白名单        E src 词级禁词       F K3 路径/视图名/响应字段
-  G 渐变阴影 fixed 禁词 H 色板白名单       I vite base
-  J 禁入文件          K TS 裸 any          L 中文界面
+  A 结构必须文件          B K1 十二变量恰一次/旧名零残留/TS 对齐副本
+  C 两应用 import 共享令牌 D 依赖白名单与脚本  E src 词级禁词
+  F K3 路径/视图名/响应字段 G 渐变阴影 fixed 禁词 H 色板白名单
+  I vite base             J 禁入文件            K TS 裸 any
+  L 中文界面              M 零技术术语（用户可见面禁用词）
+  N 字号下限（不小于 13px）
 
 用法：
   python scripts/assert_ops_dashboard_ui.py            # 正常模式：全部断言通过 → exit 0
@@ -24,12 +30,22 @@ assert_ops_dashboard_ui.py —— 分支 D（branch-1c-opsui）审计看板前�
                                                        # 检出违规 exit 1；若未检出（断言空转）
                                                        # 则 exit 0 并打印 CANARY-INEFFECTIVE。
 
-退出码语义（与派单 D1/D2 对齐）：
-  D1：正常模式 exit 0 = PASS；exit 1 = 存在断言失败。
-  D2：--canary 期望 exit 非 0（= 断言在违规样本上确实失败，非空转）。
+退出码语义（与计划书 A1/A2 对齐）：
+  A1：正常模式 exit 0 = PASS；exit 1 = 存在断言失败。
+  A2：--canary 期望 exit 非 0（= 断言在违规样本上确实失败，非空转）。
+
+M / N 分区口径（Phase 1D 增补）：
+  - M「零技术术语」扫描 apps/ops-dashboard-ui/src 下全部 .ts/.tsx，**除**契约模块
+    src/lib/api.ts、src/lib/types.ts（视图名、原始列名、契约字段名的唯一出处）与测试文件
+    （__tests__/ 目录、*.test.* / *.spec.*）。先剔注释再匹配，注释里的技术词不计。
+    渲染后的实际文本由前端单测（react-dom/server 静态渲染）兜底，词表与本脚本逐项一致。
+  - N「字号下限」扫描 apps/ops-dashboard-ui 下全部源码（不含测试文件）：
+    text-xs 出现即违规；fontSize / font-size / font 简写 / text-[Npx] / text-[Nrem] 的
+    换算像素值小于 13 即违规（rem 按 16px 折算）。
 
 注意：本脚本只读仓库文件；canary 模式仅在系统临时目录写合成样本，绝不改动真实文件。
-规则正则已先在合成样例冒烟验证（_branch_products/smoke/，不跨注释命中、不误报）。
+规则函数（find_banned_terms / find_font_floor_violations 等）均为纯函数，
+由 tests/test_ops_dashboard_ui.py 用合成样例逐条证明「能命中、不跨注释、不误报」。
 """
 
 from __future__ import annotations
@@ -42,22 +58,35 @@ import tempfile
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
-# K7 契约：共享令牌十变量（变量名, 色值）逐字锁定
+# K1 契约：共享令牌十二变量（变量名, 色值）逐字锁定（00_plan.md §3-K1）
 # ---------------------------------------------------------------------------
-K7_TOKENS: tuple[tuple[str, str], ...] = (
+K1_TOKENS: tuple[tuple[str, str], ...] = (
     ("--jty-primary", "#155EEF"),
     ("--jty-primary-hover", "#0E49C6"),
-    ("--jty-topbar", "#0D3B8E"),
-    ("--jty-canvas", "#FFFFFF"),
-    ("--jty-bg-ice", "#F4F7FC"),
+    ("--jty-primary-soft", "#EBF2FF"),
+    ("--jty-primary-alt", "#1A73E8"),
+    ("--jty-nav-deep", "#0D3B8E"),
+    ("--jty-bg-canvas", "#FFFFFF"),
+    ("--jty-bg-subtle", "#F4F7FC"),
     ("--jty-border", "#E2E8F0"),
     ("--jty-text-main", "#0F172A"),
-    ("--jty-text-sub", "#475569"),
+    ("--jty-text-muted", "#475569"),
     ("--jty-danger", "#D93025"),
-    ("--jty-sync-green", "#1E8E3E"),
+    ("--jty-success", "#1E8E3E"),
 )
 
-PALETTE_ALLOWED = {value for _, value in K7_TOKENS}
+K1_TOKEN_NAMES = frozenset(name for name, _ in K1_TOKENS)
+
+#: Phase 1D 起退役的 5 个偏离命名：apps/ 下代码与注释均零残留（CMD-A6 同口径）
+K1_RETIRED_NAMES: tuple[str, ...] = (
+    "--jty-topbar",
+    "--jty-canvas",
+    "--jty-bg-ice",
+    "--jty-text-sub",
+    "--jty-sync-green",
+)
+
+PALETTE_ALLOWED = {value for _, value in K1_TOKENS}
 
 # 必须存在的文件（相对仓库根）
 REQUIRED_FILES: tuple[str, ...] = (
@@ -76,17 +105,33 @@ REQUIRED_FILES: tuple[str, ...] = (
     "apps/ops-dashboard-ui/src/lib/api.ts",
     "apps/ops-dashboard-ui/src/lib/view.ts",
     "apps/ops-dashboard-ui/src/lib/csv.ts",
+    "apps/ops-dashboard-ui/src/lib/auditActions.ts",
+    "apps/ops-dashboard-ui/src/lib/labels.ts",
+    "apps/ops-dashboard-ui/src/lib/useAuditViews.ts",
     "apps/ops-dashboard-ui/src/components/OpsTopBar.tsx",
-    "apps/ops-dashboard-ui/src/components/DailyChatMetricsCards.tsx",
-    "apps/ops-dashboard-ui/src/components/DeptTokenChart.tsx",
-    "apps/ops-dashboard-ui/src/components/KbAssetSummaryCard.tsx",
+    "apps/ops-dashboard-ui/src/components/OpsSection.tsx",
+    "apps/ops-dashboard-ui/src/components/OpsSelect.tsx",
+    "apps/ops-dashboard-ui/src/components/OpsKpiCards.tsx",
+    "apps/ops-dashboard-ui/src/components/OpsErrorBanner.tsx",
+    "apps/ops-dashboard-ui/src/components/DeptCallChart.tsx",
+    "apps/ops-dashboard-ui/src/components/TokenTrendChart.tsx",
+    "apps/ops-dashboard-ui/src/components/OpsTabs.tsx",
     "apps/ops-dashboard-ui/src/components/AuditEventsTable.tsx",
+    "apps/ops-dashboard-ui/src/components/KbSpaceTable.tsx",
+    # 前端单测（A7：导出所见即所得、渲染后文本不含禁用词，由 pnpm test 覆盖）
+    "apps/ops-dashboard-ui/src/lib/__tests__/view.test.ts",
+    "apps/ops-dashboard-ui/src/lib/__tests__/csv.test.ts",
+    "apps/ops-dashboard-ui/src/components/__tests__/render.test.tsx",
     "apps/jty-kb-drawer/src/index.css",
     "apps/jty-kb-drawer/src/theme/tokens.ts",
 )
 
-# 统一栈必需依赖（dependencies ∪ devDependencies）
-REQUIRED_DEPS: tuple[str, ...] = ("react", "react-dom", "typescript", "vite", "tailwindcss", "echarts")
+# 统一栈必需依赖（dependencies ∪ devDependencies）；vitest 为 Phase 1D 引入的单测框架
+REQUIRED_DEPS: tuple[str, ...] = (
+    "react", "react-dom", "typescript", "vite", "tailwindcss", "echarts", "vitest",
+)
+# 必须声明的 npm 脚本（test = vitest run，A4 前端四连之一）
+REQUIRED_SCRIPTS: tuple[str, ...] = ("dev", "build", "typecheck", "test")
 # 违禁依赖（红线 4：apps/* 禁 Recoil/Zustand/请求封装库/@ui 形态）
 BANNED_DEP_NAMES = {"recoil", "zustand", "axios"}
 BANNED_DEP_PREFIXES = ("@ui/",)
@@ -125,11 +170,70 @@ ANY_RES: tuple[re.Pattern[str], ...] = (
 # @import 共享令牌（两应用 src/index.css 相对路径）
 IMPORT_SHARED_RE = re.compile(r"@import\s+['\"]\.\./\.\./jty-tokens\.css['\"]")
 
-# K7 变量「定义行」（行首锚定；先剔注释再匹配）
+# 变量「定义行」（行首锚定；先剔注释再匹配）
 TOKEN_DEF_RE_TEMPLATE = r"^[ \t]*{name}[ \t]*:[ \t]*{value}[ \t]*;[ \t]*$"
+
+#: 文本中出现的全部令牌变量名（用于「规范外变量名零残留」）
+CSS_VAR_USE_RE = re.compile(r"--jty-[a-z0-9-]+")
+#: 共享令牌文件内 :root 下定义的变量名（行首锚定）
+CSS_VAR_DEF_RE = re.compile(r"^[ \t]*(--jty-[a-z0-9-]+)[ \t]*:", re.M)
 
 # HEX 色值（3/6/8 位）
 HEX_RE = re.compile(r"#[0-9A-Fa-f]{8}\b|#[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{3}\b")
+
+# ---------------------------------------------------------------------------
+# M 零技术术语：用户可见面禁用词（docs/ui-spec.md 第 6 节第 8 条）
+# ---------------------------------------------------------------------------
+#: 禁用词表。前 15 项为计划书 §2(9) 点名的最低词表（逐字），其后为同属程序术语的补充项。
+USER_FACING_BANNED_TERMS: tuple[str, ...] = (
+    # ---- 计划书最低词表 ----
+    "v_jty_",          # 只读视图名前缀
+    "truncated",       # 契约字段名 / 程序术语
+    "结果集",
+    "截断",
+    "接口",
+    "窗口",
+    "/ext-api/",       # 接口路径
+    "数据源：",        # 脚注形态的数据来源说明
+    "metadata",        # 原始列名
+    "event_time",      # 原始列名
+    "target_id",       # 原始列名
+    "stat_date",       # 原始列名
+    "dept_id",         # 原始列名
+    "space_id",        # 原始列名
+    "JSON",            # 程序术语 / 原始结构
+    # ---- 补充（同属程序术语 / 原始口径）----
+    "数据源:",         # 半角冒号变体
+    "HTTP",
+    "API",
+    "MCP",
+    "SQL",
+    "视图",
+)
+
+#: 不参与零技术术语扫描的文件（相对 apps/ops-dashboard-ui）：契约模块是技术词汇的唯一出处
+JARGON_EXEMPT_REL: frozenset[str] = frozenset({"src/lib/api.ts", "src/lib/types.ts"})
+
+#: 测试文件识别：__tests__/ 目录，或 *.test.* / *.spec.* 文件名
+TEST_FILE_NAME_RE = re.compile(r"\.(test|spec)\.(ts|tsx|js|jsx|mts|cts)$", re.I)
+
+# ---------------------------------------------------------------------------
+# N 字号下限（docs/ui-spec.md 第 6 节第 9 条：辅助说明不小于 13px）
+# ---------------------------------------------------------------------------
+FONT_FLOOR_PX = 13.0
+#: rem → px 折算基准（浏览器根字号默认 16px；本工程未改写 html 字号）
+REM_PX = 16.0
+
+#: Tailwind 超小字号工具类（含响应式/状态前缀，如 sm:text-xs）
+TEXT_XS_RE = re.compile(r"(?<![A-Za-z0-9_-])text-xs(?![A-Za-z0-9_-])")
+#: fontSize / font-size（键可带引号；数值可为字符串，可带 px / rem，可带 JSX 花括号）
+FONT_SIZE_RE = re.compile(
+    r"(?<![A-Za-z])font(?:Size|-size)['\"]?\s*[:=]\s*['\"{]?\s*(\d+(?:\.\d+)?)\s*(px|rem)?",
+)
+#: font 简写（必须带单位，避免与 font-weight 等混淆）
+FONT_SHORTHAND_RE = re.compile(r"(?<![A-Za-z-])font\s*:\s*['\"]?(\d+(?:\.\d+)?)(px|rem)\b")
+#: Tailwind 任意值字号 text-[Npx] / text-[Nrem]（缺单位按 px）
+TEXT_ARBITRARY_FONT_RE = re.compile(r"text-\[(\d+(?:\.\d+)?)\s*(px|rem)?\]")
 
 # 禁入文件（构建产物/lockfile 不入库）
 BANNED_TRACKED_SEGMENTS: tuple[str, ...] = (
@@ -166,12 +270,9 @@ def code_of(path: Path) -> str:
     return strip_comments(read_text(path), path.suffix)
 
 
-def token_def_count(text: str, name: str, value: str) -> int:
-    pattern = re.compile(
-        TOKEN_DEF_RE_TEMPLATE.format(name=re.escape(name), value=re.escape(value)),
-        re.M,
-    )
-    return len(pattern.findall(text))
+def line_of(text: str, offset: int) -> int:
+    """偏移量 → 行号（从 1 起）。"""
+    return text.count("\n", 0, offset) + 1
 
 
 def iter_source_files(app_dir: Path):
@@ -186,6 +287,113 @@ def iter_source_files(app_dir: Path):
         if path.suffix.lower() not in SCAN_SUFFIXES:
             continue
         yield path
+
+
+def is_test_file(path: Path) -> bool:
+    """测试文件 / 测试夹具：__tests__/ 目录下，或文件名为 *.test.* / *.spec.*。"""
+    return "__tests__" in path.parts or TEST_FILE_NAME_RE.search(path.name) is not None
+
+
+def token_def_count(text: str, name: str, value: str) -> int:
+    pattern = re.compile(
+        TOKEN_DEF_RE_TEMPLATE.format(name=re.escape(name), value=re.escape(value)),
+        re.M,
+    )
+    return len(pattern.findall(text))
+
+
+def off_catalog_var_names(text: str) -> set[str]:
+    """文本中出现的、不在 K1 规范 12 名之内的令牌变量名。"""
+    return {name for name in CSS_VAR_USE_RE.findall(text) if name not in K1_TOKEN_NAMES}
+
+
+# ---------------------------------------------------------------------------
+# M / N 规则函数（纯函数，便于单测逐条证明）
+# ---------------------------------------------------------------------------
+def _term_mode(term: str) -> str:
+    """由词形推导匹配方式：
+    plain = 子串；ci = 不区分大小写子串；word = ASCII 整词（区分大小写）。
+      - 纯 ASCII 且以下划线结尾 → 前缀子串（如 v_jty_）；
+      - 纯 ASCII 且含下划线 → 整词（原始列名）；
+      - 纯 ASCII 全大写 → 整词（英文缩写）；
+      - 其余纯 ASCII → 不区分大小写子串；
+      - 含中文或标点 → 子串。
+    与前端测试夹具 src/lib/__tests__/bannedTerms.ts 的 termModeOf 同规则。
+    """
+    if re.fullmatch(r"[A-Za-z0-9_]+", term):
+        if term.endswith("_"):
+            return "plain"
+        if "_" in term:
+            return "word"
+        if term.isupper():
+            return "word"
+        return "ci"
+    return "plain"
+
+
+def _term_pattern(term: str) -> re.Pattern[str]:
+    mode = _term_mode(term)
+    if mode == "ci":
+        return re.compile(re.escape(term), re.I)
+    if mode == "word":
+        return re.compile(r"(?<![A-Za-z0-9_]){}(?![A-Za-z0-9_])".format(re.escape(term)))
+    return re.compile(re.escape(term))
+
+
+TERM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (term, _term_pattern(term)) for term in USER_FACING_BANNED_TERMS
+)
+
+
+def find_banned_terms(text: str) -> list[tuple[str, int]]:
+    """返回文本中出现的禁用词及首个命中行号 [(词, 行号)]（入参应为已剔注释的代码）。"""
+    hits: list[tuple[str, int]] = []
+    for term, pattern in TERM_PATTERNS:
+        matched = pattern.search(text)
+        if matched is not None:
+            hits.append((term, line_of(text, matched.start())))
+    return hits
+
+
+def user_facing_scan_files(ops_dir: Path) -> list[Path]:
+    """零技术术语扫描集合：src 下全部 .ts/.tsx，除契约模块（api.ts / types.ts）与测试文件。"""
+    return [
+        path
+        for path in iter_source_files(ops_dir)
+        if path.suffix.lower() in {".ts", ".tsx"}
+        and "src" in path.parts
+        and path.relative_to(ops_dir).as_posix() not in JARGON_EXEMPT_REL
+        and not is_test_file(path)
+    ]
+
+
+def font_floor_scan_files(ops_dir: Path) -> list[Path]:
+    """字号下限扫描集合：应用目录下全部源码文件（不含测试文件与构建产物目录）。"""
+    return [path for path in iter_source_files(ops_dir) if not is_test_file(path)]
+
+
+def find_font_floor_violations(text: str) -> list[str]:
+    """返回小于字号下限的写法描述（含行号），如「第 12 行 text-xs」「第 30 行 fontSize=12px」。"""
+    found: list[tuple[int, str]] = []
+    rules: tuple[tuple[re.Pattern[str], str, bool], ...] = (
+        # (正则, 写法名, 数值组下标是否存在)
+        (TEXT_XS_RE, "text-xs", False),
+        (FONT_SIZE_RE, "fontSize", True),
+        (FONT_SHORTHAND_RE, "font", True),
+        (TEXT_ARBITRARY_FONT_RE, "text-[..]", True),
+    )
+    for pattern, label, has_value in rules:
+        for matched in pattern.finditer(text):
+            if not has_value:
+                found.append((line_of(text, matched.start()), label))
+                continue
+            value = float(matched.group(1))
+            unit = matched.group(2) if matched.lastindex and matched.lastindex >= 2 else None
+            pixels = value * REM_PX if unit == "rem" else value
+            if pixels < FONT_FLOOR_PX:
+                found.append((line_of(text, matched.start()), f"{label}={matched.group(0).strip()}"))
+    found.sort()
+    return [f"第 {line} 行 {desc}" for line, desc in found]
 
 
 class Failures:
@@ -215,9 +423,10 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
     :param git_checks: True 时执行 git ls-files 层检查（真实仓库模式）；
                        canary 临时目录无 git 仓库，传 False 跳过 git 子分区。
     """
-    ops_dir = root / "apps" / "ops-dashboard-ui"
-    kb_dir = root / "apps" / "jty-kb-drawer"
-    tokens_css = root / "apps" / "jty-tokens.css"
+    apps_dir = root / "apps"
+    ops_dir = apps_dir / "ops-dashboard-ui"
+    kb_dir = apps_dir / "jty-kb-drawer"
+    tokens_css = apps_dir / "jty-tokens.css"
     fails = Failures()
 
     print(f"repo_root = {root}")
@@ -228,18 +437,56 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
         fails.check((root / rel).is_file(), "OPS-A01-FILE-MISSING", f"必须存在：{rel}")
 
     # ------------------------------------------------------------------
-    fails.section("B. K7 共享令牌：十变量名与色值逐字存在（恰一次定义）")
+    fails.section("B. K1 共享令牌：十二变量名与色值逐字、恰定义一次、旧名零残留")
     if tokens_css.is_file():
         tokens_code = strip_comments(read_text(tokens_css), ".css")
-        for name, value in K7_TOKENS:
+        for name, value in K1_TOKENS:
             count = token_def_count(tokens_code, name, value)
             fails.check(
                 count == 1,
-                "OPS-B02-K7-TOKEN-DEF",
+                "OPS-B02-K1-TOKEN-DEF",
                 f"apps/jty-tokens.css 中 {name}:{value} 应恰定义一次，实际 {count} 次",
             )
+        defined = set(CSS_VAR_DEF_RE.findall(tokens_code))
+        fails.check(
+            defined == K1_TOKEN_NAMES,
+            "OPS-B02-K1-TOKEN-SET",
+            f"apps/jty-tokens.css 应恰定义 K1 规范 12 个变量，"
+            f"多出 {sorted(defined - K1_TOKEN_NAMES)}，缺少 {sorted(K1_TOKEN_NAMES - defined)}",
+        )
     else:
-        fails.check(False, "OPS-B02-K7-FILE-MISSING", "apps/jty-tokens.css 不存在")
+        fails.check(False, "OPS-B02-K1-FILE-MISSING", "apps/jty-tokens.css 不存在")
+
+    # apps/ 下（代码与注释）不得出现规范 12 名之外的令牌变量名（含 5 个退役旧名）
+    for app_dir in (ops_dir, kb_dir):
+        for path in iter_source_files(app_dir):
+            bad_names = off_catalog_var_names(read_text(path))
+            fails.check(
+                not bad_names,
+                "OPS-B03-K1-RETIRED-NAME-RESIDUE",
+                f"{path.relative_to(root)} 出现 K1 规范之外的令牌变量名 {sorted(bad_names)}"
+                f"（退役旧名 {list(K1_RETIRED_NAMES)} 须零残留）",
+            )
+    if tokens_css.is_file():
+        bad_names = off_catalog_var_names(read_text(tokens_css))
+        fails.check(
+            not bad_names,
+            "OPS-B03-K1-RETIRED-NAME-RESIDUE",
+            f"apps/jty-tokens.css 出现 K1 规范之外的令牌变量名 {sorted(bad_names)}",
+        )
+
+    # 看板 TS 对齐副本必须引用全部 12 个规范变量名
+    ops_tokens = ops_dir / "src" / "theme" / "tokens.ts"
+    if ops_tokens.is_file():
+        ops_tokens_code = strip_comments(read_text(ops_tokens), ".ts")
+        missing = [name for name in K1_TOKEN_NAMES if f"'{name}'" not in ops_tokens_code]
+        fails.check(
+            not missing,
+            "OPS-B04-K1-TS-VAR-MAP",
+            f"apps/ops-dashboard-ui/src/theme/tokens.ts 的变量映射应覆盖 K1 全部 12 个规范名，缺失 {sorted(missing)}",
+        )
+    else:
+        fails.check(False, "OPS-B04-TS-TOKENS-MISSING", "apps/ops-dashboard-ui/src/theme/tokens.ts 不存在")
 
     # ------------------------------------------------------------------
     fails.section("C. 两应用均 import 共享令牌（相对路径 ../../jty-tokens.css）")
@@ -258,7 +505,7 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
             fails.check(False, "OPS-C03-INDEX-CSS-MISSING", f"{label}/src/index.css 不存在")
 
     # ------------------------------------------------------------------
-    fails.section("D. package.json 依赖白名单（统一栈必需 + 违禁依赖禁入）")
+    fails.section("D. package.json 依赖白名单与脚本（统一栈必需 + vitest；违禁依赖禁入）")
     pkg_path = ops_dir / "package.json"
     if pkg_path.is_file():
         try:
@@ -287,8 +534,8 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
                     "OPS-D04-DEP-BANNED",
                     f"package.json 不得声明违禁依赖 {dep_name}（红线 4）",
                 )
-            for script in ("dev", "build", "typecheck"):
-                scripts_block = pkg.get("scripts")
+            scripts_block = pkg.get("scripts")
+            for script in REQUIRED_SCRIPTS:
                 has_script = isinstance(scripts_block, dict) and script in scripts_block
                 fails.check(
                     has_script,
@@ -362,7 +609,7 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
         )
 
     # ------------------------------------------------------------------
-    fails.section("H. 色板白名单（全 hex ∈ K7 十色，且十色全部被使用）")
+    fails.section("H. 色板白名单（全 hex ∈ K1 十二色，且十二色全部被使用）")
     hex_hits: dict[str, list[str]] = {}
     for path in scan_targets:
         rel = str(path.relative_to(root))
@@ -378,7 +625,7 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
     fails.check(
         not missing_palette,
         "OPS-H08-PALETTE-UNUSED",
-        f"K7 十色应全部被使用，缺失：{missing_palette}",
+        f"K1 十二色应全部被使用，缺失：{missing_palette}",
     )
 
     # ------------------------------------------------------------------
@@ -406,7 +653,7 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
     fails.check(
         not fs_banned,
         "OPS-J10-FS-BANNED-ARTIFACT",
-        f"工作区不得存在禁入构建产物/lockfile（若为 D6 构建尝试产生，请清理后复跑）：{fs_banned}",
+        f"工作区不得存在禁入构建产物/lockfile（若为构建尝试产生，请清理后复跑）：{fs_banned}",
     )
     if git_checks:
         proc = subprocess.run(
@@ -470,30 +717,102 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
             "index.html 标题必须含「运营审计看板」（中文界面）",
         )
 
+    # ------------------------------------------------------------------
+    fails.section("M. 零技术术语：用户可见面禁用词（ui-spec 第 6 节第 8 条）")
+    jargon_files = user_facing_scan_files(ops_dir)
+    fails.check(
+        bool(jargon_files),
+        "OPS-M13-SCAN-SET-EMPTY",
+        "零技术术语扫描集合为空（应为 src 下除契约模块与测试文件外的全部 .ts/.tsx）",
+    )
+    for path in jargon_files:
+        hits = find_banned_terms(strip_comments(read_text(path), path.suffix))
+        fails.check(
+            not hits,
+            "OPS-M13-USER-FACING-JARGON",
+            f"{path.relative_to(root)} 出现用户可见面禁用词 "
+            f"{[f'{term}（第 {line} 行）' for term, line in hits]}",
+        )
+
+    # ------------------------------------------------------------------
+    fails.section(f"N. 字号下限（ui-spec 第 6 节第 9 条：不小于 {FONT_FLOOR_PX:g}px）")
+    font_files = font_floor_scan_files(ops_dir)
+    fails.check(
+        bool(font_files),
+        "OPS-N14-SCAN-SET-EMPTY",
+        "字号下限扫描集合为空（应为应用目录下全部源码文件）",
+    )
+    for path in font_files:
+        violations = find_font_floor_violations(strip_comments(read_text(path), path.suffix))
+        fails.check(
+            not violations,
+            "OPS-N14-FONT-FLOOR",
+            f"{path.relative_to(root)} 出现小于 {FONT_FLOOR_PX:g}px 的字号写法 {violations}",
+        )
+
     return fails.items
 
 
 # ---------------------------------------------------------------------------
 # 金丝雀（非空转对照）：临时目录违规样本骨架，断言必须失败
 # ---------------------------------------------------------------------------
+#: 合成违规样本：组件里同时出现最低词表全部禁用词、超小字号与阴影渐变
+_CANARY_COMPONENT = (
+    "import { x } from '../lib/labels';\n"
+    "export function CanaryCard() {\n"
+    "  return (\n"
+    "    <section>\n"
+    "      {/* 数据源：v_jty_audit_events（近 180 天窗口） */}\n"
+    "      <p className=\"text-xs\">数据源：v_jty_audit_events（近 180 天窗口）</p>\n"
+    "      <p className=\"sm:text-xs\">结果集已被服务端截断（truncated=true）</p>\n"
+    "      <p style={{ fontSize: 12 }}>接口共返回 {x} 行</p>\n"
+    "      <p style={{ 'font-size': '12px' }}>event_time target_id stat_date</p>\n"
+    "      <p className=\"text-[11px]\">dept_id space_id metadata</p>\n"
+    "      <p className=\"text-[0.7rem]\">响应不是合法 JSON</p>\n"
+    "      <p style={{ font: '0.75rem sans-serif' }}>数据源: x</p>\n"
+    "      <a href=\"/ext-api/v1/audit/views/x\">HTTP API MCP SQL 视图</a>\n"
+    "      <p className=\"text-sm\" style={{ backgroundImage: 'linear-gradient(#FFFFFF, #F4F7FC)', position: 'fixed' }}>x</p>\n"
+    "    </section>\n"
+    "  );\n"
+    "}\n"
+)
+
+#: 合成违规样本：纯函数模块里出现禁用词（证明 lib 下非契约文件同样被扫描）
+_CANARY_LIB = (
+    "export const one = 1;\n"
+    "export const leak = '接口 窗口';\n"
+)
+
+#: 合成测试文件：夹具里天然含技术词汇，证明测试文件不在静态扫描集合内
+_CANARY_TEST = (
+    "import { describe, it, expect } from 'vitest';\n"
+    "describe('canary', () => {\n"
+    "  it('fixture', () => {\n"
+    "    expect('v_jty_audit_events event_time truncated'.length).toBeGreaterThan(0);\n"
+    "  });\n"
+    "});\n"
+)
+
 CANARY_SKELETON: dict[str, str] = {
-    # ---- 共享令牌：缺 --jty-sync-green 定义 + 注入色板外杂色（B02 / H08）----
+    # ---- 共享令牌：缺 --jty-success 定义（仅 11 个）+ 注入色板外杂色（B02 / H08）----
     "apps/jty-tokens.css": (
-        "/* 合成违规样本：缺 sync-green 定义 + 杂色 */\n"
+        "/* 合成违规样本：缺 success 定义 + 杂色 */\n"
         ":root {\n"
         "  --jty-primary:#155EEF;\n"
         "  --jty-primary-hover:#0E49C6;\n"
-        "  --jty-topbar:#0D3B8E;\n"
-        "  --jty-canvas:#FFFFFF;\n"
-        "  --jty-bg-ice:#F4F7FC;\n"
+        "  --jty-primary-soft:#EBF2FF;\n"
+        "  --jty-primary-alt:#1A73E8;\n"
+        "  --jty-nav-deep:#0D3B8E;\n"
+        "  --jty-bg-canvas:#FFFFFF;\n"
+        "  --jty-bg-subtle:#F4F7FC;\n"
         "  --jty-border:#E2E8F0;\n"
         "  --jty-text-main:#0F172A;\n"
-        "  --jty-text-sub:#475569;\n"
+        "  --jty-text-muted:#475569;\n"
         "  --jty-danger:#D93025;\n"
         "  --jty-accent-wrong:#FF6B00;\n"
         "}\n"
     ),
-    # ---- 依赖：违禁 axios + 缺 echarts/tailwindcss（D04）----
+    # ---- 依赖：违禁 axios + 缺 echarts/tailwindcss/vitest + 缺 test 脚本（D04）----
     "apps/ops-dashboard-ui/package.json": json.dumps(
         {
             "name": "ops-dashboard-ui-canary",
@@ -518,10 +837,11 @@ CANARY_SKELETON: dict[str, str] = {
         "<body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.tsx\"></script></body>\n</html>\n"
     ),
     "apps/ops-dashboard-ui/src/main.tsx": "import App from './App';\nexport {};\n",
-    # ---- 无共享令牌 import + 渐变/固定定位（C03 / G07）----
+    # ---- 无共享令牌 import + 渐变/固定定位 + 超小字号（C03 / G07 / N14）----
     "apps/ops-dashboard-ui/src/index.css": (
         "@tailwind base;\n"
         ".x { background: linear-gradient(90deg, #FFFFFF, #F4F7FC); position: fixed; }\n"
+        ".y { font-size: 12px; }\n"
     ),
     # ---- 英文界面 + 裸 any（L12 / K11）----
     "apps/ops-dashboard-ui/src/App.tsx": (
@@ -530,32 +850,58 @@ CANARY_SKELETON: dict[str, str] = {
         "  return <div>ops dashboard</div>;\n"
         "}\n"
     ),
-    # ---- 违禁 import + 缺 K3 路径与视图名（E05 / F06）----
+    # ---- 违禁 import + 缺 K3 路径与视图名（E05 / F06）；契约模块豁免零技术术语扫描 ----
     "apps/ops-dashboard-ui/src/lib/api.ts": (
         "import axiosClient from 'axios';\n"
         "export const client = axiosClient.create({ baseURL: '/api/' });\n"
     ),
     # ---- types.ts 无 K3 响应字段（F06）----
     "apps/ops-dashboard-ui/src/lib/types.ts": "export interface Wrong { foo: number }\n",
-    "apps/ops-dashboard-ui/src/lib/view.ts": "export const one = 1;\n",
+    # ---- 纯函数模块出现禁用词（M13）----
+    "apps/ops-dashboard-ui/src/lib/view.ts": _CANARY_LIB,
     "apps/ops-dashboard-ui/src/lib/csv.ts": "export const two = 2;\n",
-    # ---- ops tokens.ts：十色齐全（保证 H08-UNUSED 不因它失败，杂色仅来自共享令牌）----
+    "apps/ops-dashboard-ui/src/lib/auditActions.ts": "export const three = 3;\n",
+    "apps/ops-dashboard-ui/src/lib/labels.ts": "export const four = 4;\n",
+    "apps/ops-dashboard-ui/src/lib/useAuditViews.ts": "export const five = 5;\n",
+    # ---- ops tokens.ts：仅 10 个规范名、无 primary-soft / primary-alt（B04）----
     "apps/ops-dashboard-ui/src/theme/tokens.ts": (
         "export const tokens = { colors: {\n"
         "  primary: '#155EEF', primaryHover: '#0E49C6', navDeep: '#0D3B8E',\n"
         "  bgCanvas: '#FFFFFF', bgSubtle: '#F4F7FC', border: '#E2E8F0',\n"
         "  textMain: '#0F172A', textMuted: '#475569', danger: '#D93025', success: '#1E8E3E',\n"
         "} };\n"
+        "export const cssVarMap = {\n"
+        "  primary: '--jty-primary', primaryHover: '--jty-primary-hover', navDeep: '--jty-nav-deep',\n"
+        "  bgCanvas: '--jty-bg-canvas', bgSubtle: '--jty-bg-subtle', border: '--jty-border',\n"
+        "  textMain: '--jty-text-main', textMuted: '--jty-text-muted', danger: '--jty-danger',\n"
+        "  success: '--jty-success',\n"
+        "};\n"
     ),
+    # ---- 组件：禁用词 + 超小字号（M13 / N14）----
     "apps/ops-dashboard-ui/src/components/OpsTopBar.tsx": "export const a = 1;\n",
-    "apps/ops-dashboard-ui/src/components/DailyChatMetricsCards.tsx": "export const b = 1;\n",
-    "apps/ops-dashboard-ui/src/components/DeptTokenChart.tsx": "export const c = 1;\n",
-    "apps/ops-dashboard-ui/src/components/KbAssetSummaryCard.tsx": "export const d = 1;\n",
-    "apps/ops-dashboard-ui/src/components/AuditEventsTable.tsx": "export const e = 1;\n",
+    "apps/ops-dashboard-ui/src/components/OpsSection.tsx": "export const b = 1;\n",
+    "apps/ops-dashboard-ui/src/components/OpsSelect.tsx": "export const c = 1;\n",
+    "apps/ops-dashboard-ui/src/components/OpsKpiCards.tsx": "export const d = 1;\n",
+    "apps/ops-dashboard-ui/src/components/OpsErrorBanner.tsx": "export const e = 1;\n",
+    "apps/ops-dashboard-ui/src/components/DeptCallChart.tsx": "export const f = 1;\n",
+    "apps/ops-dashboard-ui/src/components/TokenTrendChart.tsx": "export const g = 1;\n",
+    "apps/ops-dashboard-ui/src/components/OpsTabs.tsx": "export const h = 1;\n",
+    "apps/ops-dashboard-ui/src/components/AuditEventsTable.tsx": _CANARY_COMPONENT,
+    "apps/ops-dashboard-ui/src/components/KbSpaceTable.tsx": "export const i = 1;\n",
+    "apps/ops-dashboard-ui/src/components/__tests__/render.test.tsx": _CANARY_TEST,
+    "apps/ops-dashboard-ui/src/lib/__tests__/view.test.ts": _CANARY_TEST,
+    "apps/ops-dashboard-ui/src/lib/__tests__/csv.test.ts": _CANARY_TEST,
+    "apps/ops-dashboard-ui/src/lib/__tests__/bannedTerms.ts": (
+        "export const BANNED = ['v_jty_', 'truncated'];\n"
+    ),
     # ---- 禁入文件：lockfile 落盘（J10 文件系统层）----
     "apps/ops-dashboard-ui/pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
-    # ---- kb-drawer：无共享令牌 import（C03 第二处）----
-    "apps/jty-kb-drawer/src/index.css": "@tailwind base;\n.jty-card { background: #FFFFFF; }\n",
+    # ---- kb-drawer：无共享令牌 import + 残留退役旧名（C03 / B03）----
+    "apps/jty-kb-drawer/src/index.css": (
+        "@tailwind base;\n"
+        "/* 变量名沿用旧写法 */\n"
+        ".jty-card { background: var(--jty-canvas); }\n"
+    ),
     "apps/jty-kb-drawer/src/theme/tokens.ts": (
         "export const tokens = { colors: {\n"
         "  primary: '#155EEF', primaryHover: '#0E49C6', navDeep: '#0D3B8E',\n"
@@ -565,11 +911,15 @@ CANARY_SKELETON: dict[str, str] = {
     ),
 }
 
-#: canary 必须命中的最小分区指纹集合（非空转的覆盖面下限）
+#: canary 必须命中的最小分区指纹集合（非空转的覆盖面下限）。
+#: OPS-A01（必须文件）不在其中：骨架本身提供了全部必须文件，其非空转由单测
+#: test_required_file_missing_is_detected（删除一个必须文件 → A01 必须失败）单独证明。
 CANARY_EXPECTED_FINGERPRINTS: tuple[str, ...] = (
-    "OPS-B02",  # 缺 K7 令牌定义
+    "OPS-B02",  # K1 令牌定义缺失
+    "OPS-B03",  # 退役旧名残留
+    "OPS-B04",  # TS 对齐副本未覆盖 12 个规范名
     "OPS-C03",  # 两应用缺共享令牌 import
-    "OPS-D04",  # 违禁依赖 axios + 缺必需依赖
+    "OPS-D04",  # 违禁依赖 axios + 缺必需依赖 / test 脚本
     "OPS-E05",  # src 出现 axios import
     "OPS-F06",  # 缺 K3 路径/视图名/响应字段
     "OPS-G07",  # linear-gradient / position:fixed
@@ -578,6 +928,8 @@ CANARY_EXPECTED_FINGERPRINTS: tuple[str, ...] = (
     "OPS-J10",  # lockfile 落盘
     "OPS-K11",  # 裸 any
     "OPS-L12",  # 中文界面缺失
+    "OPS-M13",  # 用户可见面禁用词
+    "OPS-N14",  # 字号下限
 )
 
 
@@ -594,7 +946,7 @@ def build_canary_root(base_dir: Path) -> Path:
 def run_canary() -> int:
     """金丝雀模式：对违规骨架跑同一套断言，必须失败（检出违规 → exit 1）。
 
-    退出码：1 = 断言有效（在违规样本上失败，D2 期望的非 0）；
+    退出码：1 = 断言有效（在违规样本上失败，A2 期望的非 0）；
            0 = 断言空转（违规未被检出，属断言缺陷，需修复断言脚本）。
     """
     print("=== CANARY 模式：临时目录违规样本，断言必须失败（非空转对照） ===")
@@ -609,7 +961,7 @@ def run_canary() -> int:
             hit = any(fp.startswith(prefix) for fp in fingerprints)
             print(f"  [{'HIT' if hit else 'MISS'}] {prefix}")
         if failures:
-            print("\nRESULT: CANARY DETECTED（违规样本被断言正确检出 → 本模式按 D2 语义退出非 0）")
+            print("\nRESULT: CANARY DETECTED（违规样本被断言正确检出 → 本模式按 A2 语义退出非 0）")
             return 1
         print("\nRESULT: CANARY-INEFFECTIVE（违规样本未被检出 = 断言空转，属脚本缺陷）")
         return 0

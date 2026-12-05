@@ -7,7 +7,12 @@
 
 /*
  * 本文件不得另行 :root 定义色值；一切颜色经共享令牌 CSS 变量引用。
- * 仅使用 docs/ui-spec.md 第 1 节白名单色值，严禁花哨卡片与色板外杂色。
+ * 仅使用 docs/ui-spec.md 第 1 节白名单色值，严禁渐变、阴影与色板外杂色。
+ *
+ * 字号下限（docs/ui-spec.md 第 6 节第 9 条）：正文与表格 14px；辅助说明 14px（下限 13px）；
+ * 区块标题、页签与顶栏标题 16px；指标数值 24px。本文件不出现小于 13px 的字号。
+ * 控件统一样式：下拉框与按钮共用 .jty-control（高 36px、圆角 6px、14px 字、同一描边）。
+ * 布局全部处于文档流（不使用固定定位），保证页面无横向滚动条。
  */
 html,
 body,
@@ -17,27 +22,385 @@ body,
 
 body {
   margin: 0;
-  background-color: var(--jty-canvas);
+  background-color: var(--jty-bg-canvas);
   color: var(--jty-text-main);
   font-family: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+  font-size: 14px;
   /* 硬验收：无横向滚动条 */
   overflow-x: hidden;
 }
 
+/* ---------- 页面骨架 ---------- */
+.jty-page {
+  background-color: var(--jty-bg-subtle);
+}
+
+.jty-topbar {
+  /* 仅为「关于」浮层提供定位基准与层叠顺序，本身仍在文档流内 */
+  position: relative;
+  z-index: 20;
+  background-color: var(--jty-nav-deep);
+  color: var(--jty-bg-canvas);
+}
+
+.jty-topbar-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.jty-topbar-link {
+  color: var(--jty-bg-canvas);
+  font-size: 14px;
+}
+
+.jty-topbar-link:hover {
+  color: var(--jty-primary-soft);
+}
+
+.jty-topbar-label {
+  color: var(--jty-bg-canvas);
+  font-size: 14px;
+}
+
 .jty-card {
-  background-color: var(--jty-canvas);
+  background-color: var(--jty-bg-canvas);
   border: 1px solid var(--jty-border);
-  border-radius: 4px;
+  border-radius: 8px;
 }
 
+/* ---------- 文字角色 ---------- */
+.jty-section-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--jty-text-main);
+}
+
+.jty-hint {
+  font-size: 14px;
+  color: var(--jty-text-muted);
+}
+
+.jty-text-danger {
+  font-size: 14px;
+  color: var(--jty-danger);
+}
+
+.jty-kpi-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--jty-text-muted);
+}
+
+.jty-kpi-value {
+  min-height: 31px;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--jty-text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 指标尚未就绪时的占位行（加载中 / 暂时无法加载），高度与数值行一致，避免跳动 */
+.jty-kpi-value--muted {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 31px;
+  color: var(--jty-text-muted);
+}
+
+.jty-kpi-value--danger {
+  color: var(--jty-danger);
+}
+
+/* 口径标签：统计区间 / 实时存量 / 安全拦截 */
+.jty-tag {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--jty-primary);
+  background-color: var(--jty-primary-soft);
+  white-space: nowrap;
+}
+
+/* ---------- 统一控件（下拉框 / 按钮共用） ---------- */
+.jty-control {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--jty-border);
+  border-radius: 6px;
+  background-color: var(--jty-bg-canvas);
+  color: var(--jty-text-main);
+  font-size: 14px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.jty-control:focus-visible {
+  outline: 2px solid var(--jty-primary);
+  outline-offset: 1px;
+}
+
+.jty-control:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+button.jty-control {
+  cursor: pointer;
+}
+
+/* 下拉框：隐藏系统默认箭头，统一箭头由 OpsSelect 组件绘制 */
+.jty-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 36px;
+  cursor: pointer;
+}
+
+.jty-select option {
+  color: var(--jty-text-main);
+  background-color: var(--jty-bg-canvas);
+}
+
+/* 主按钮（页面内主操作） */
 .jty-btn-primary {
+  border-color: var(--jty-primary);
   background-color: var(--jty-primary);
-  color: var(--jty-canvas);
-  border: 1px solid var(--jty-primary);
-  border-radius: 4px;
+  color: var(--jty-bg-canvas);
+  font-weight: 500;
 }
 
-.jty-btn-primary:hover {
-  background-color: var(--jty-primary-hover);
+button.jty-btn-primary:not(:disabled):hover {
   border-color: var(--jty-primary-hover);
+  background-color: var(--jty-primary-hover);
+}
+
+/* 顶栏主操作：深海蓝底上用白底主蓝字，保证对比 */
+.jty-btn-topbar {
+  border-color: var(--jty-bg-canvas);
+  background-color: var(--jty-bg-canvas);
+  color: var(--jty-primary);
+  font-weight: 500;
+}
+
+button.jty-btn-topbar:not(:disabled):hover {
+  border-color: var(--jty-primary-soft);
+  background-color: var(--jty-primary-soft);
+  color: var(--jty-primary-hover);
+}
+
+/* 顶栏次操作：深海蓝底上的描边按钮 */
+.jty-btn-ghost-topbar {
+  border-color: var(--jty-bg-canvas);
+  background-color: transparent;
+  color: var(--jty-bg-canvas);
+}
+
+button.jty-btn-ghost-topbar:not(:disabled):hover {
+  border-color: var(--jty-primary-soft);
+  background-color: var(--jty-primary-soft);
+  color: var(--jty-primary-hover);
+}
+
+/* 分段切换（调用量 / Token 用量） */
+.jty-seg {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--jty-border);
+  border-radius: 6px;
+  background-color: var(--jty-bg-subtle);
+}
+
+.jty-seg-item {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  color: var(--jty-text-muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.jty-seg-item[aria-pressed='true'] {
+  background-color: var(--jty-bg-canvas);
+  color: var(--jty-primary);
+  font-weight: 600;
+}
+
+.jty-seg-item:focus-visible {
+  outline: 2px solid var(--jty-primary);
+  outline-offset: 1px;
+}
+
+/* 行内文字按钮（查看详情 / 收起） */
+.jty-btn-link {
+  padding: 4px 0;
+  border: 0;
+  background-color: transparent;
+  color: var(--jty-primary);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.jty-btn-link:hover {
+  color: var(--jty-primary-hover);
+  text-decoration: underline;
+}
+
+/* 页签（恰两个） */
+.jty-tab {
+  height: 44px;
+  margin-right: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background-color: transparent;
+  color: var(--jty-text-muted);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.jty-tab:hover {
+  color: var(--jty-primary);
+}
+
+.jty-tab[aria-selected='true'] {
+  border-bottom-color: var(--jty-primary);
+  color: var(--jty-primary);
+  font-weight: 600;
+}
+
+.jty-tab:focus-visible {
+  outline: 2px solid var(--jty-primary);
+  outline-offset: -2px;
+}
+
+/* ---------- 表格 ---------- */
+.jty-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.jty-table th {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--jty-border);
+  background-color: var(--jty-bg-subtle);
+  color: var(--jty-text-muted);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.jty-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--jty-border);
+  color: var(--jty-text-main);
+  font-size: 14px;
+  vertical-align: top;
+}
+
+.jty-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.jty-table tbody tr:hover td {
+  background-color: var(--jty-bg-subtle);
+}
+
+.jty-table-num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 展开后的详情（已中文化的字段清单） */
+.jty-detail-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0;
+  padding: 12px;
+  border-radius: 6px;
+  background-color: var(--jty-bg-subtle);
+  font-size: 14px;
+}
+
+.jty-detail-list dt {
+  color: var(--jty-text-muted);
+}
+
+.jty-detail-list dd {
+  margin: 0;
+  color: var(--jty-text-main);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 「关于」浮层（绝对定位于顶栏内，不脱离页面布局） ---------- */
+.jty-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  width: 400px;
+  max-width: calc(100vw - 32px);
+  padding: 16px;
+  border: 1px solid var(--jty-border);
+  border-radius: 8px;
+  background-color: var(--jty-bg-canvas);
+  color: var(--jty-text-main);
+}
+
+.jty-about-list {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.jty-about-list li + li {
+  margin-top: 4px;
+}
+
+/* 区块卡片底部的辅助说明 */
+.jty-section-footer {
+  padding: 8px 16px;
+  border-top: 1px solid var(--jty-border);
+}
+
+/* 页签栏 */
+.jty-tablist {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--jty-border);
+}
+
+/* ---------- 空态 / 加载态 ---------- */
+.jty-empty {
+  padding: 24px 0;
+  font-size: 14px;
+  color: var(--jty-text-muted);
+  text-align: center;
+}
+
+/* ---------- 加载失败提示横幅 ---------- */
+.jty-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--jty-danger);
+  border-radius: 8px;
+  background-color: var(--jty-bg-canvas);
+  color: var(--jty-text-main);
+  font-size: 14px;
 }
