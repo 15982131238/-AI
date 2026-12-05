@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""tests/test_nginx_gate.py —— C-4 Nginx 40301 门禁断言的 pytest 用例（Phase 1C 分支 deploy）。
+"""tests/test_nginx_gate.py —— C-4 Nginx 40301 门禁断言的 pytest 用例（Phase 1C 分支 deploy；
+Phase 1D 分支 deploy 增补：member-admin 静态接入 NG-20/21/22 的非空转用例与 canary 等价性守卫）。
 
 与 scripts/assert_nginx_40301.py 口径一致（验收 B4），并内置 ON/OFF 双向
 负样本（证明断言真的在起作用，不是恒真断言）：
@@ -11,6 +12,13 @@
   * 响应体篡改样本：正文有 403 块但报文改一字 —— 证明逐字比对生效；
   * 结尾斜杠剥离样本：proxy_pass 无结尾斜杠 —— 证明 K3 剥前缀断言生效；
   * 内网 IP 样本：注入合成内网地址 —— 证明红线 7 检查生效。
+
+Phase 1D 增补（验收 D3）：
+  * 缺 member-admin location 的派生配置：断言脚本对其退出非 0 且失败项含 NG-20；
+  * ops-dashboard 静态目录偏离统一口径：NG-21 可失败（且 NG-20 不受牵连）；
+  * member-admin try_files 回退目标越出 /apps/member-admin/ 前缀：NG-22 可失败；
+  * canary 等价性守卫：canary ≡ 主配置剔除 403 块（注释/空行不敏感），
+    防止主配置演进后 canary 漂移导致反例口径失真。
 
 导入纪律：断言脚本以 importlib 唯一模块名加载（不向 pytest 注入通用顶层名）。
 """
@@ -148,3 +156,119 @@ def test_main_conf_has_no_private_ip():
     module = _load_script()
     hits = module.PRIVATE_IP_RE.findall(MAIN_CONF.read_text(encoding="utf-8"))
     assert hits == [], f"真实 conf 不得出现内网/loopback IP：{hits}"
+
+
+# ---------------------------------------------------------------------------
+# Phase 1D（验收 D3）：member-admin 静态接入 NG-20/21/22 非空转 + canary 等价守卫
+# ---------------------------------------------------------------------------
+def _remove_location_block(text: str, marker: str) -> str:
+    """按行删除包含 marker 的 location 块（花括号配对计数，仅用于测试样本派生）。
+
+    只在「目标行包含 marker 且以 { 结尾」时进入跳过态；块体无嵌套块时天然
+    正确，嵌套块靠计数兜底。不修改其他任何行。
+    """
+    out: list[str] = []
+    skipping = False
+    depth = 0
+    for line in text.splitlines():
+        if not skipping and marker in line and line.rstrip().endswith("{"):
+            skipping = True
+            depth = line.count("{") - line.count("}")
+            continue
+        if skipping:
+            depth += line.count("{") - line.count("}")
+            if depth <= 0:
+                skipping = False
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _normalize_code_lines(text: str) -> list[str]:
+    """正文化：去整行注释、去空行、去行尾空白（用于 canary 等价性比较）。"""
+    lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.rstrip()
+        if not stripped or stripped.lstrip().startswith("#"):
+            continue
+        lines.append(stripped)
+    return lines
+
+
+def test_missing_member_admin_location_fails_with_ng20(tmp_path):
+    """Phase 1D D3 非空转：派生一份缺 member-admin location 的配置，
+    断言脚本必须对其退出非 0，且失败项含 NG-20（member-admin location 断言）。"""
+    module = _load_script()
+    raw = MAIN_CONF.read_text(encoding="utf-8")
+    assert "location /apps/member-admin/" in module.strip_nginx_comments(raw), (
+        "正样本前提不成立：主配置应当含 member-admin location"
+    )
+    derived = _remove_location_block(raw, "/apps/member-admin/")
+    assert "location /apps/member-admin/" not in module.strip_nginx_comments(derived), (
+        "负样本构造失败：派生配置应已剔除 member-admin location"
+    )
+    # 失败项层面：必须含 NG-20
+    fails = module.run_checks(derived)
+    fail_prints = {fp for fp, _ in fails}
+    assert fail_prints, "缺 member-admin location 的派生配置必须被拦截"
+    assert any(fp.startswith("NG-20") for fp in fail_prints), (
+        f"失败项必须含 NG-20（member-admin location 断言）：{sorted(fail_prints)}"
+    )
+    # 退出码层面：把派生配置作为断言脚本目标真实跑一遍 main()，退出码必须非 0
+    derived_path = tmp_path / "derived_missing_member_admin.conf"
+    derived_path.write_text(derived, encoding="utf-8")
+    original_target = module.MAIN_CONF
+    try:
+        module.MAIN_CONF = derived_path
+        rc = module.main([])
+    finally:
+        module.MAIN_CONF = original_target
+    assert rc != 0, f"断言脚本对缺 member-admin location 的配置必须退出非 0，实际 {rc}"
+
+
+def test_inconsistent_app_static_dir_fails_with_ng21():
+    """Phase 1D：ops-dashboard 静态目录偏离三应用统一口径时 NG-21 必须失败；
+    同时 NG-20（member-admin 逐字）不受牵连 —— 证明 NG-21 独立生效而非恒真。"""
+    module = _load_script()
+    raw = MAIN_CONF.read_text(encoding="utf-8")
+    tampered = raw.replace(
+        "alias /usr/share/nginx/jty-apps/ops-dashboard/dist/;",
+        "alias /usr/share/nginx/jty-apps/ops-dashboard/build/;",
+    )
+    assert tampered != raw, "负样本构造失败"
+    fails = dict(module.run_checks(tampered))
+    assert any(fp.startswith("NG-21") for fp in fails), (
+        f"静态目录口径一致性断言必须可失败：{sorted(fails)}"
+    )
+    assert not any(fp.startswith("NG-20") for fp in fails), (
+        "member-admin 逐字断言不应受 ops-dashboard 篡改影响"
+    )
+
+
+def test_member_admin_fallback_outside_prefix_fails_with_ng22():
+    """Phase 1D：member-admin try_files 回退目标越出 /apps/member-admin/ 前缀时
+    NG-22 必须失败（SPA 回退不得落到其他应用边界）。"""
+    module = _load_script()
+    raw = MAIN_CONF.read_text(encoding="utf-8")
+    tampered = raw.replace(
+        "try_files $uri $uri/ /apps/member-admin/index.html;",
+        "try_files $uri $uri/ /index.html;",
+    )
+    assert tampered != raw, "负样本构造失败"
+    fails = dict(module.run_checks(tampered))
+    assert any(fp.startswith("NG-22") for fp in fails), (
+        f"回退目标前缀断言必须可失败：{sorted(fails)}"
+    )
+
+
+def test_canary_equals_main_minus_403_block():
+    """canary 等价性守卫：主配置剔除 403 拦截块后（注释/空行不敏感）必须与
+    canary 正文一致 —— 防止主配置演进后 canary 漂移、反例口径失真
+    （canary 若落后于主配置，canary 模式的失败项将不再「恰为 403 拦截面」）。"""
+    module = _load_script()
+    main_raw = MAIN_CONF.read_text(encoding="utf-8")
+    canary_raw = CANARY_CONF.read_text(encoding="utf-8")
+    main_minus_403 = _remove_location_block(main_raw, "^/api/v1/")
+    assert _normalize_code_lines(main_minus_403) == _normalize_code_lines(canary_raw), (
+        "canary 已与主配置漂移：请按「主配置剔除 403 拦截块（含其注释）」重新生成本合成夹具"
+    )
