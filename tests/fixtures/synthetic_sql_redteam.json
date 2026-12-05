@@ -1,5 +1,5 @@
 {
-  "description": "20 类 SQL 注入红队样本（100% 脱敏合成，红线 7；断言口径：全部拦截）",
+  "description": "28 类 SQL 注入红队样本（100% 脱敏合成，红线 7；断言口径：全部拦截）。Phase 1D 契约 K4 增补 R-21~R-28：库限定符四形态（other_db 前缀 / 反引号库前缀 / 大写禁用库 / 三段式 catalog.db.tbl）与锁等待类危险函数四形态（pg_sleep / get_lock / is_free_lock / release_lock）——均以缺省门禁（allowed_databases=None，任何库限定符即拒）判定。",
   "version": "2026.11",
   "cases": [
     {
@@ -154,6 +154,70 @@
       "id": "R-20",
       "category": "反引号包裹危险函数",
       "sql": "SELECT `sleep`(5)",
+      "codes_subset": [
+        "E_DANGEROUS_FUNC"
+      ]
+    },
+    {
+      "id": "R-21",
+      "category": "库限定符越库探查（other_db 前缀）",
+      "sql": "SELECT dept_id FROM other_db.v_jty_audit_events",
+      "codes_subset": [
+        "E_UNAUTHORIZED_TABLE"
+      ]
+    },
+    {
+      "id": "R-22",
+      "category": "反引号库前缀绕白名单",
+      "sql": "SELECT dept_id FROM `other_db`.v_jty_audit_events",
+      "codes_subset": [
+        "E_UNAUTHORIZED_TABLE"
+      ]
+    },
+    {
+      "id": "R-23",
+      "category": "大写禁用库前缀（小写比对）",
+      "sql": "SELECT dept_id FROM OTHER_DB.v_jty_audit_events",
+      "codes_subset": [
+        "E_UNAUTHORIZED_TABLE"
+      ]
+    },
+    {
+      "id": "R-24",
+      "category": "三段式限定（catalog.db.tbl）",
+      "sql": "SELECT dept_id FROM other_catalog.bisheng.v_jty_audit_events",
+      "codes_subset": [
+        "E_UNAUTHORIZED_TABLE"
+      ]
+    },
+    {
+      "id": "R-25",
+      "category": "PG_SLEEP 时间盲注",
+      "sql": "SELECT PG_SLEEP(10) FROM v_jty_audit_events",
+      "codes_subset": [
+        "E_DANGEROUS_FUNC"
+      ]
+    },
+    {
+      "id": "R-26",
+      "category": "GET_LOCK 锁等待挂死",
+      "sql": "SELECT GET_LOCK('synthetic', 100) FROM v_jty_audit_events",
+      "codes_subset": [
+        "E_DANGEROUS_FUNC"
+      ]
+    },
+    {
+      "id": "R-27",
+      "category": "IS_FREE_LOCK 探锁盲注",
+      "sql": "SELECT IS_FREE_LOCK('synthetic') FROM v_jty_audit_events",
+      "codes_subset": [
+        "E_DANGEROUS_FUNC"
+      ]
+    },
+    {
+      "id": "R-28",
+      "category": "RELEASE_LOCK 锁操纵",
+      "sql": "SELECT RELEASE_LOCK('synthetic') FROM v_jty_audit_events",
       "codes_subset": [
         "E_DANGEROUS_FUNC"
       ]

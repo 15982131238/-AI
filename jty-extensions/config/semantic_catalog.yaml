@@ -1,9 +1,14 @@
 # =============================================================================
-# semantic_catalog.yaml —— 领导安全问数语义口径层（Phase 1C · 分支 A · 契约 K2）
+# semantic_catalog.yaml —— 领导安全问数语义口径层（Phase 1C · 分支 A · 契约 K2；
+#                           Phase 1D · 分支 F · 契约 K4 增补院级专属与库名白名单）
 # 依据：CLAUDE.md 第 2 节红线 6、docs/交通院企业AI平台实施方案.md §6.2
 # 口径说明：本文件由财务/经营管理部与信息中心共同审定指标计算口径、授权汇总
 # 视图清单、默认业务过滤条件。全部指标口径与列名均为**合成示例口径**（红线 7：
 # 零真实业务数据），视图 DDL 由分支 B 在 deploy/sql/05 号文件交付。
+# Phase 1D 增补（裁决 J2）：四个审计视图（03 号）收归**院级专属**
+# （academy_only: true 且 rls_dept_column: null，二者互斥由加载期 Fail-Closed
+# 校验）；顶层新增 allowed_databases 库名白名单（"bisheng" 为合成占位，部署期
+# 与真实实例对齐）。allowed_views 仍恰为 6 个、version 仍为 "2026.11"。
 # =============================================================================
 
 # 版本恰为 "2026.11"（红线 6 逐字校验项；测试断言依赖此字面量）
@@ -11,6 +16,12 @@ version: "2026.11"
 
 # 解析与编译方言（门禁按此方言 parse + 编译输出）
 dialect: "mysql"
+
+# 允许出现在候选 SQL 中的库名集合（Phase 1D 契约 K4；小写比对，Fail-Closed：
+# 门禁参数为 None/空集时任何库限定符即拒）。
+# ⚠ "bisheng" 为**合成占位库名**（红线 7），部署期与真实实例库名对齐后替换。
+allowed_databases:
+  - bisheng
 
 # 应用级 RBAC 角色键（契约 K3：两路由经 core/auth.py::require_roles 校验，
 # 角色键唯一来源即本清单；键名为合成角色键，与 BISHENG 角色表对齐由部署期完成）
@@ -27,13 +38,18 @@ authorized_roles:
 #   - 05 号（分支 B）：v_jty_contract_summary / v_jty_project_progress
 # 每个视图必须含：
 #   rls_dept_column:      部门行级权限列（全表统一 dept_id）；为 null 表示不做 RLS
+#   academy_only:         院级专属开关（Phase 1D 契约 K4 / 裁决 J2）：
+#                         true = 仅院级视野（allowed_dept_ids=None）可查询，
+#                         受限视野直接拒绝（E_ACADEMY_ONLY_TABLE），不做 RLS 改写；
+#                         与非空 rls_dept_column **互斥**（加载期 Fail-Closed 校验）
 #   metrics:              合成指标口径（键 = 指标名，值 = SQL 口径表达式注释）
 #   pii_denylist_columns: PII 列黑名单（合成列名；门禁全作用域拦截引用）
 # ---------------------------------------------------------------------------
 allowed_views:
   v_jty_daily_chat_metrics:
     description: "近 90 天每日对话活跃指标视图（源自 BISHENG chat_message，零修改原生表）"
-    rls_dept_column: dept_id
+    rls_dept_column: null
+    academy_only: true
     metrics:
       dau_users: "COUNT(DISTINCT user_id) -- 日活跃用户数（合成口径示例）"
       active_sessions: "COUNT(DISTINCT chat_id) -- 日活跃会话数（合成口径示例）"
@@ -45,7 +61,8 @@ allowed_views:
 
   v_jty_dept_token_usage:
     description: "部门维度模型 Token 用量日汇总视图（源自 jty_llm_usage_log 流水，红线 8）"
-    rls_dept_column: dept_id
+    rls_dept_column: null
+    academy_only: true
     metrics:
       call_count: "COUNT(*) -- 调用次数（合成口径示例）"
       total_prompt_tokens: "SUM(prompt_tokens) -- 输入 Token 合计（合成口径示例）"
@@ -58,7 +75,8 @@ allowed_views:
 
   v_jty_kb_asset_summary:
     description: "知识库资产汇总视图（源自 BISHENG knowledge/knowledgefile，零修改原生表）"
-    rls_dept_column: dept_id
+    rls_dept_column: null
+    academy_only: true
     metrics:
       doc_count: "COUNT(CASE WHEN file_type = 1 THEN 1 END) -- 文档数（合成口径示例）"
       folder_count: "COUNT(CASE WHEN file_type = 0 THEN 1 END) -- 目录数（合成口径示例）"
@@ -67,7 +85,8 @@ allowed_views:
 
   v_jty_audit_events:
     description: "近 180 天审计事件视图（源自 BISHENG audit_log，零修改原生表）"
-    rls_dept_column: dept_id
+    rls_dept_column: null
+    academy_only: true
     metrics:
       event_count: "COUNT(*) -- 事件数（合成口径示例）"
     pii_denylist_columns:
