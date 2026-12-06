@@ -2,6 +2,8 @@
  * 批量导入三步向导（ui-spec §4-C）：
  * 第 1 步 下载模板 → 第 2 步 上传预检（逐行显示通过/未通过）→ 第 3 步 确认导入。
  * 预检不写入任何数据；存在未通过行时不允许进入确认导入。
+ * 角色列只渲染 meta 下发的中文角色名（键→label 映射），映射缺失一律兜底
+ * 「未知角色」，任何情况下不得回显原始角色键（ui-spec §6-8 零技术术语）。
  */
 import { useRef, useState } from 'react';
 import {
@@ -11,6 +13,7 @@ import {
   previewImport,
   type ImportConfirmResult,
   type ImportPreviewResult,
+  type RoleOption,
 } from '../lib/api';
 import { verdictLabel } from '../lib/format';
 import BaseModal from './BaseModal';
@@ -18,9 +21,69 @@ import BaseModal from './BaseModal';
 type WizardStep = 'template' | 'preview' | 'confirm';
 
 interface ImportWizardModalProps {
+  /** 角色「键→中文名」映射，来自页面已加载的成员元信息；缺失键兜底「未知角色」。 */
+  roles: RoleOption[];
   onClose: () => void;
   onDenied: () => void;
   onFinished: (createdCount: number) => void;
+}
+
+/** 映射缺失时的兜底文案（用户可见面禁止出现原始角色键）。 */
+export const UNKNOWN_ROLE_LABEL = '未知角色';
+
+/** 角色「键→中文名」映射（纯函数）：找不到映射一律兜底，绝不透出原始键。 */
+export function roleLabelOf(roleKey: string, roles: RoleOption[]): string {
+  const matched = roles.find((option) => option.key === roleKey);
+  return matched !== undefined ? matched.label : UNKNOWN_ROLE_LABEL;
+}
+
+interface ImportPreviewTableProps {
+  preview: ImportPreviewResult;
+  roles: RoleOption[];
+}
+
+/** 预检结果表（导出供静态渲染测试）：逐行给出通过/未通过与通俗中文说明。 */
+export function ImportPreviewTable({ preview, roles }: ImportPreviewTableProps) {
+  return (
+    <div className="max-h-72 overflow-y-auto rounded-card border border-border">
+      <table className="w-full border-collapse text-sm">
+        <thead>
+          <tr className="bg-bg-subtle text-left text-text-muted">
+            <th className="border-b border-border px-3 py-2 font-medium">行号</th>
+            <th className="border-b border-border px-3 py-2 font-medium">用户名</th>
+            <th className="border-b border-border px-3 py-2 font-medium">姓名</th>
+            <th className="border-b border-border px-3 py-2 font-medium">部门</th>
+            <th className="border-b border-border px-3 py-2 font-medium">角色</th>
+            <th className="border-b border-border px-3 py-2 font-medium">预检结论</th>
+            <th className="border-b border-border px-3 py-2 font-medium">说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          {preview.rows.map((row) => (
+            <tr key={row.line} className="bg-bg-canvas">
+              <td className="border-b border-border px-3 py-2 text-text-main">{row.line}</td>
+              <td className="border-b border-border px-3 py-2 text-text-main">{row.username}</td>
+              <td className="border-b border-border px-3 py-2 text-text-main">{row.displayName}</td>
+              <td className="border-b border-border px-3 py-2 text-text-main">{row.deptName}</td>
+              <td className="border-b border-border px-3 py-2 text-text-main">
+                {roleLabelOf(row.role, roles)}
+              </td>
+              <td
+                className={`border-b border-border px-3 py-2 ${
+                  row.verdict === 'passed' ? 'text-text-main' : 'text-danger'
+                }`}
+              >
+                {verdictLabel(row.verdict)}
+              </td>
+              <td className="border-b border-border px-3 py-2 text-text-muted">
+                {row.reason ?? '—'}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 interface WizardStepMeta {
@@ -41,7 +104,7 @@ const PRIMARY_CLASS =
 const OUTLINE_CLASS =
   'rounded-card border border-primary px-4 py-2 text-sm text-primary hover:bg-primary-soft';
 
-export default function ImportWizardModal({ onClose, onDenied, onFinished }: ImportWizardModalProps) {
+export default function ImportWizardModal({ roles, onClose, onDenied, onFinished }: ImportWizardModalProps) {
   const [step, setStep] = useState<WizardStep>('template');
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreviewResult | null>(null);
@@ -173,42 +236,7 @@ export default function ImportWizardModal({ onClose, onDenied, onFinished }: Imp
               共 {preview.total} 行：通过 {preview.passed} 行，未通过 {preview.failed} 行。
               {hasFailedRows ? '存在未通过的行，请修正后重新上传，全部通过后才能确认导入。' : ''}
             </p>
-            <div className="max-h-72 overflow-y-auto rounded-card border border-border">
-              <table className="w-full border-collapse text-sm">
-                <thead>
-                  <tr className="bg-bg-subtle text-left text-text-muted">
-                    <th className="border-b border-border px-3 py-2 font-medium">行号</th>
-                    <th className="border-b border-border px-3 py-2 font-medium">用户名</th>
-                    <th className="border-b border-border px-3 py-2 font-medium">姓名</th>
-                    <th className="border-b border-border px-3 py-2 font-medium">部门</th>
-                    <th className="border-b border-border px-3 py-2 font-medium">角色</th>
-                    <th className="border-b border-border px-3 py-2 font-medium">预检结论</th>
-                    <th className="border-b border-border px-3 py-2 font-medium">说明</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.rows.map((row) => (
-                    <tr key={row.line} className="bg-bg-canvas">
-                      <td className="border-b border-border px-3 py-2 text-text-main">{row.line}</td>
-                      <td className="border-b border-border px-3 py-2 text-text-main">{row.username}</td>
-                      <td className="border-b border-border px-3 py-2 text-text-main">{row.displayName}</td>
-                      <td className="border-b border-border px-3 py-2 text-text-main">{row.deptName}</td>
-                      <td className="border-b border-border px-3 py-2 text-text-main">{row.role}</td>
-                      <td
-                        className={`border-b border-border px-3 py-2 ${
-                          row.verdict === 'passed' ? 'text-text-main' : 'text-danger'
-                        }`}
-                      >
-                        {verdictLabel(row.verdict)}
-                      </td>
-                      <td className="border-b border-border px-3 py-2 text-text-muted">
-                        {row.reason ?? '—'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ImportPreviewTable preview={preview} roles={roles} />
             <div className="flex items-center justify-between">
               <button type="button" onClick={handleRestart} className={CONTROL_CLASS}>
                 重新上传
