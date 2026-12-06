@@ -247,7 +247,15 @@ export default function App() {
               void load();
             }}
             onCreate={() => setFormState({ mode: 'create' })}
-            onOpenImport={() => setImportOpen(true)}
+            onOpenImport={() => {
+              // 角色中文名依赖成员元信息：尚未加载完成（含加载失败）时不打开导入向导，
+              // 按统一中文提示条告知，避免预检表格拿不到角色映射。
+              if (meta === null) {
+                setBanner({ kind: 'error', text: '成员信息尚未加载完成，请稍后重试' });
+                return;
+              }
+              setImportOpen(true);
+            }}
           />
           {meta === null ? (
             <div className="flex flex-1 items-center justify-center text-sm text-text-muted">
@@ -299,8 +307,9 @@ export default function App() {
         />
       ) : null}
 
-      {importOpen ? (
+      {importOpen && meta !== null ? (
         <ImportWizardModal
+          roles={meta.roles}
           onClose={() => setImportOpen(false)}
           onDenied={() => setDenied(true)}
           onFinished={handleImportFinished}

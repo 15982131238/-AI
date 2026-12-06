@@ -4,7 +4,7 @@ test_member_admin_ui.py —— 分支 C（branch-1d-members-fe）成员管理前
 
 与验收命令同口径（派单 §6 C1~C4）：
   * C1：真实仓库 collect_failures 必须为空（守卫 ON 向）；
-  * C2：--canary 违规合成样本 failures 必须非空，且 13 个分区指纹逐一被检出
+  * C2：--canary 违规合成样本 failures 必须非空，且 14 个分区指纹逐一被检出
         （守卫 OFF 向，证明断言非恒真、非空转）；
   * 附带：文本断言规则函数的正反例（不误报 / 不漏报），以及 CLI 退出码契约。
 
@@ -133,6 +133,12 @@ def test_canary_point_font_size_and_artifacts() -> None:
     assert any(fp.startswith("MEM-L12") for fp in fingerprints)
 
 
+def test_canary_point_role_column_guard() -> None:
+    """点名违规：导入预检角色列裸键渲染 + 缺「未知角色」兜底必须被精确检出。"""
+    _, fingerprints = _canary_failures()
+    assert any(fp.startswith("MEM-O15") for fp in fingerprints)
+
+
 def test_canary_never_touches_real_repo() -> None:
     """canary 骨架只写在临时目录（严禁把 canary 逻辑指向真实文件再改回）。"""
     with tempfile.TemporaryDirectory(prefix="memberui-canary-iso-") as tmp:
@@ -212,6 +218,35 @@ def test_ui_term_hits_positive_and_negative() -> None:
     assert MODULE.find_ui_term_hits("<p>请填写用户名与姓名</p>") == []
     assert MODULE.find_ui_term_hits("const displayName = '张三';") == []
     assert MODULE.find_ui_term_hits("row.deptName") == []
+
+
+def test_raw_role_render_positive_and_negative() -> None:
+    """角色列裸键守卫：{row.role} 及空白变体可检出；映射函数调用与其他字段写法不误报。"""
+    assert MODULE.find_raw_role_renders("<td>{row.role}</td>") == ["{row.role}"]
+    assert MODULE.find_raw_role_renders("<td>{ row.role }</td>") == ["{ row.role }"]
+    assert MODULE.find_raw_role_renders("<td>{  row.role  }</td>") != []
+    # 不误报：映射后渲染、其他字段名、其他变量名
+    assert MODULE.find_raw_role_renders("<td>{roleLabelOf(row.role)}</td>") == []
+    assert MODULE.find_raw_role_renders("<td>{row.roleLabel}</td>") == []
+    assert MODULE.find_raw_role_renders("<td>{item.role}</td>") == []
+    assert MODULE.find_raw_role_renders("<td>{row.role}</td><td>{row.role}</td>") == [
+        "{row.role}",
+        "{row.role}",
+    ]
+
+
+def test_role_column_guard_positive_and_negative() -> None:
+    """角色列守卫全量：裸键与缺兜底各自可检出；合规代码零问题。"""
+    bad = "<td>{row.role}</td>"
+    problems = MODULE.check_role_column_guard(bad)
+    assert any("row.role" in item for item in problems)
+    assert any("未知角色" in item for item in problems)
+
+    partial = "<td>{roleLabelOf(row.role)}</td>"
+    assert MODULE.check_role_column_guard(partial) != []  # 无裸键但缺兜底标记
+
+    good = "<td>{roleLabelOf(row.role)}</td>\nconst FALLBACK = '未知角色';"
+    assert MODULE.check_role_column_guard(good) == []
 
 
 def test_ui_term_scan_ignores_comments() -> None:

@@ -16,7 +16,7 @@ assert_member_admin_ui.py —— 分支 C（branch-1d-members-fe）成员管理�
   D --jty-* 名 ⊆ 12  E 色板白名单         F 渐变阴影禁词
   G 词级禁词          H 请求路径前缀       I index.html 语言与标题
   J 用户可见面零术语  K 字号下限           L 构建产物禁入
-  M vite base         N 中文界面
+  M vite base         N 中文界面           O 导入预检角色列零裸键（J17①）
 
 用法：
   python scripts/assert_member_admin_ui.py            # 正常模式：全部断言通过 → exit 0
@@ -92,6 +92,7 @@ REQUIRED_FILES: tuple[str, ...] = (
     "apps/member-admin-ui/src/components/PasswordModal.tsx",
     "apps/member-admin-ui/src/components/ConfirmDialog.tsx",
     "apps/member-admin-ui/src/components/ImportWizardModal.tsx",
+    "apps/member-admin-ui/src/components/ImportWizardModal.test.tsx",
     "scripts/assert_member_admin_ui.py",
 )
 
@@ -151,6 +152,13 @@ IMPORT_SHARED_RE = re.compile(r"@import\s+['\"]\.\./\.\./jty-tokens\.css['\"]")
 
 # vite base（K3：Nginx 同域挂载路径）
 VITE_BASE_RE = re.compile(r"base\s*:\s*['\"]/apps/member-admin/['\"]")
+
+# 导入预检角色列守卫（ui-spec §6-8 / §6-10 / 评审 P1-3 = J17①）：
+# 「{row.role}」裸键直接渲染形态（允许花括号内侧空白变体）；映射函数调用等
+# 其他写法（如 {roleLabelOf(row.role)}）不命中；映射缺失必须兜底「未知角色」。
+RAW_ROLE_RENDER_RE = re.compile(r"\{\s*row\s*\.\s*role\s*\}")
+ROLE_FALLBACK_MARK = "未知角色"
+ROLE_GUARD_TARGET_REL = "apps/member-admin-ui/src/components/ImportWizardModal.tsx"
 
 SCAN_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".svg"}
 SKIP_DIR_NAMES = {"node_modules", "dist", ".git", ".vite", "coverage"}
@@ -272,6 +280,21 @@ def check_fetch_prefix(code: str, rel: str) -> list[str]:
             problems.append(f"{rel} 出现技术路径「{hit}」（只允许在请求出入口层）")
         elif hit != API_PREFIX and not hit.startswith(API_PREFIX + "/"):
             problems.append(f"请求路径「{hit}」必须以 {API_PREFIX} 为前缀（K2 契约）")
+    return problems
+
+
+def find_raw_role_renders(code: str) -> list[str]:
+    """「{row.role}」裸键直接渲染命中清单（花括号内空白变体同判；
+    {roleLabelOf(row.role)} 等映射函数调用形态不误报，{row.roleLabel} 等其他
+    字段名不误报）。"""
+    return [match.group(0) for match in RAW_ROLE_RENDER_RE.finditer(code)]
+
+
+def check_role_column_guard(code: str) -> list[str]:
+    """导入预检角色列守卫全量问题清单：裸键渲染 + 缺「未知角色」兜底标记。"""
+    problems = find_raw_role_renders(code)
+    if ROLE_FALLBACK_MARK not in code:
+        problems.append("缺少「未知角色」兜底标记（映射缺失不得降级为裸键渲染）")
     return problems
 
 
@@ -532,6 +555,20 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
     else:
         fails.check(False, "MEM-A01-FILE-MISSING", "src/App.tsx 不存在")
 
+    # ------------------------------------------------------------------
+    fails.section("O. 导入预检角色列零裸键（ui-spec §6-8/§6-10，评审 P1-3 = J17①）")
+    wizard_tsx = app_dir / "src" / "components" / "ImportWizardModal.tsx"
+    if wizard_tsx.is_file():
+        wizard_code = code_of(wizard_tsx)
+        problems = check_role_column_guard(wizard_code)
+        fails.check(
+            not problems,
+            "MEM-O15-ROLE-COLUMN-GUARD",
+            f"ImportWizardModal.tsx 角色列必须以中文 label 渲染且含「未知角色」兜底：{problems}",
+        )
+    else:
+        fails.check(False, "MEM-A01-FILE-MISSING", "ImportWizardModal.tsx 不存在（角色列守卫无目标）")
+
     return fails.items
 
 
@@ -623,7 +660,12 @@ CANARY_SKELETON: dict[str, str] = {
     "apps/member-admin-ui/src/components/MemberFormModal.tsx": "export const form = 1;\n",
     "apps/member-admin-ui/src/components/PasswordModal.tsx": "export const password = 1;\n",
     "apps/member-admin-ui/src/components/ConfirmDialog.tsx": "export const confirm = 1;\n",
-    "apps/member-admin-ui/src/components/ImportWizardModal.tsx": "export const wizard = 1;\n",
+    # ---- 导入预检角色列裸键渲染 + 缺「未知角色」兜底（O15）----
+    "apps/member-admin-ui/src/components/ImportWizardModal.tsx": (
+        "export const wizard = 1;\n"
+        "export const BadCell = () => <td>{ row.role }</td>;\n"
+    ),
+    "apps/member-admin-ui/src/components/ImportWizardModal.test.tsx": "export {};\n",
     "apps/member-admin-ui/src/vite-env.d.ts": '/// <reference types="vite/client" />\n',
     "apps/member-admin-ui/public/favicon.svg": (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"></svg>\n'
@@ -650,6 +692,7 @@ CANARY_EXPECTED_FINGERPRINTS: tuple[str, ...] = (
     "MEM-L12",  # node_modules / dist / lockfile 落盘
     "MEM-M13",  # vite base 错误
     "MEM-N14",  # 页面缺中文界面词
+    "MEM-O15",  # 导入预检角色列裸键渲染 + 缺「未知角色」兜底
 )
 
 
