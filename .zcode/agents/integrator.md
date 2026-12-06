@@ -41,3 +41,5 @@ model: minimax/MiniMax-M3.1-Flash$medium
 - 回归命令集需对照 CI/pre-commit 门禁入口做覆盖度核对，缺入口即上报总控。
 - 合并前确认各分支头 commit 与 `merge_log.txt` 声明逐一一致（`git log` 实测），防"声明与实际不符"。
 - 回归命令取退出码同样禁管道（`cmd | tail; echo $?` 取到的是管道末端退出码），必须重定向后直测。
+- **任何扰动/还原类实验的收尾三连硬检查点**：①扰动目标 sha256 复测一致；②`git status --porcelain` 对**全部被触碰树（含主仓）逐树为空**；③三连结果落 `merge_log.txt` 对应节。缺任一项不得宣布扰动闭环。
+  （Phase 1D P1-2 实例：I15 在集成 WT 内还原留痕完整，但主仓 `tests/conftest.py` 副本残留扰动态直至评审发现——「零残留」声明的覆盖面必须列举全部被触碰树，不得只校验扰动树自身。）
