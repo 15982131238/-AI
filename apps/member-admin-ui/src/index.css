@@ -1,0 +1,34 @@
+/* 色板单一真源：apps/jty-tokens.css（派单 K1 共享令牌，相对路径引入，断言脚本核验此行存在） */
+@import "../../jty-tokens.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * 本文件不另行 :root 定义色值；一切颜色经共享令牌 CSS 变量引用。
+ * 仅使用 docs/ui-spec.md 第 1 节白名单色值，严禁渐变花哨卡片与色板外杂色。
+ */
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--jty-bg-canvas);
+  color: var(--jty-text-main);
+  font-family: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+  /* 硬验收：页面无横向滚动条 */
+  overflow-x: hidden;
+}
+
+/* 对话框遮罩：深海军蓝的半透明变体（色相取自共享令牌 --jty-nav-deep，
+   经 opacity 属性实现透明度，保持一切色值均引用共享令牌变量）。 */
+.jty-overlay {
+  position: absolute;
+  inset: 0;
+  background-color: var(--jty-nav-deep);
+  opacity: 0.45;
+}

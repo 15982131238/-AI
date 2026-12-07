@@ -1,13 +1,18 @@
 # -*- coding: utf-8 -*-
-"""tests/test_sql_security_gate.py —— AST 安全门禁用例（Phase 1C · 分支 A · 契约 K1）。
+"""tests/test_sql_security_gate.py —— AST 安全门禁用例（Phase 1C · 分支 A · 契约 K1；
+Phase 1D · 分支 F · 契约 K4 增补库限定符白名单 / 院级专属视图 / 危险函数增补）。
 
-验收覆盖（派单 A1）：
-- **20/20 注入红队样本全部被拦截**（fixtures/synthetic_sql_redteam.json 参数化；
-  断言口径：``ok=False ∧ safe_sql is None ∧ violations 非空``，并校验期望码子集）；
+验收覆盖（派单 A1 + Phase 1D F1）：
+- **28/28 注入红队样本全部被拦截**（fixtures/synthetic_sql_redteam.json 参数化；
+  断言口径：``ok=False ∧ safe_sql is None ∧ violations 非空``，并校验期望码子集；
+  Phase 1D 增补 R-21~R-28：库限定符四形态 + 锁等待危险函数四形态）；
 - **60 道 golden 门禁分类与期望 100% 一致**（fixtures/synthetic_nl2sql_golden.json
   参数化：ok / 违规码子集 / referenced_tables / RLS 形态 / LIMIT 五维断言）；
 - RLS 原位改写与 LIMIT ≤500 断言；
-- COUNT(*) 豁免断言（含 ``COUNT(t.*)`` 豁免、裸 ``t.*`` 拦截的双向对照）。
+- COUNT(*) 豁免断言（含 ``COUNT(t.*)`` 豁免、裸 ``t.*`` 拦截的双向对照）；
+- Phase 1D 契约 K4：库限定符判定（other_db 前缀 / 反引号 / 大小写 / 三段式 /
+  缺省 None / 空集 Fail-Closed / 允许库前缀下 RLS 仍生效）；
+  院级专属视图（受限视野拒绝、受限视野联查拒绝、院级放行、收集阶段先行）。
 
 导入纪律：被测模块以 ``importlib.util.spec_from_file_location`` 固定唯一模块名
 （``jty_sql_security_gate``），绝不向 pytest 进程注入通用顶层名。
@@ -455,3 +460,213 @@ def test_referenced_tables_sorted_and_deduped(gate: SQLSecurityGate) -> None:
     assert result.ok is True
     assert result.referenced_tables == sorted(set(result.referenced_tables))
     assert result.referenced_tables == ["v_jty_audit_events", "v_jty_contract_summary"]
+
+
+# ---------------------------------------------------------------------------
+# Phase 1D 契约 K4：库限定符白名单 / 院级专属视图 / 危险函数增补（F1 红队清单）
+# ---------------------------------------------------------------------------
+#: 与真源 semantic_catalog.yaml 等价的 K4 口径：允许库 = bisheng（合成占位）；
+#: 四审计视图 = 院级专属；两个业务视图带 dept_id RLS 列
+K4_ALLOWED_TABLES = {
+    "v_jty_daily_chat_metrics": None,
+    "v_jty_dept_token_usage": None,
+    "v_jty_kb_asset_summary": None,
+    "v_jty_audit_events": None,
+    "v_jty_contract_summary": "dept_id",
+    "v_jty_project_progress": "dept_id",
+}
+K4_ACADEMY_ONLY = {
+    "v_jty_daily_chat_metrics",
+    "v_jty_dept_token_usage",
+    "v_jty_kb_asset_summary",
+    "v_jty_audit_events",
+}
+
+
+@pytest.fixture(scope="module")
+def k4_gate() -> SQLSecurityGate:
+    """带 K4 新参数的门禁实例（allowed_databases + academy_only_tables）。"""
+    return SQLSecurityGate(
+        dialect="mysql",
+        allowed_tables=dict(K4_ALLOWED_TABLES),
+        pii_denylist=set(),
+        allowed_databases={"bisheng"},
+        academy_only_tables=set(K4_ACADEMY_ONLY),
+    )
+
+
+def test_db_qualified_other_db_prefix_blocked(k4_gate: SQLSecurityGate) -> None:
+    """红队：other_db 库前缀 → E_UNAUTHORIZED_TABLE（库名不在允许清单）。"""
+    result = k4_gate.validate_and_rewrite(
+        "SELECT dept_id FROM other_db.v_jty_audit_events", allowed_dept_ids=None
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(result.violations)
+
+
+def test_db_qualified_backtick_prefix_blocked(k4_gate: SQLSecurityGate) -> None:
+    """红队：反引号库前缀 `` `other_db`.view `` → 同样拦截。"""
+    result = k4_gate.validate_and_rewrite(
+        "SELECT dept_id FROM `other_db`.v_jty_audit_events", allowed_dept_ids=None
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(result.violations)
+
+
+def test_db_qualified_uppercase_disallowed_blocked(k4_gate: SQLSecurityGate) -> None:
+    """红队：大写禁用库前缀 → 小写比对后仍拦截（大小写不敏感）。"""
+    result = k4_gate.validate_and_rewrite(
+        "SELECT dept_id FROM OTHER_DB.v_jty_audit_events", allowed_dept_ids=None
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(result.violations)
+
+
+def test_db_qualified_uppercase_allowed_passes_lowercase_compare(
+    k4_gate: SQLSecurityGate,
+) -> None:
+    """放行侧对照：大写允许库 BISHENG 前缀 → 小写比对命中 → 放行（非绕过）。"""
+    result = k4_gate.validate_and_rewrite(
+        "SELECT dept_id FROM BISHENG.v_jty_contract_summary", allowed_dept_ids=None
+    )
+    assert result.ok is True
+    assert result.safe_sql is not None
+
+
+def test_db_qualified_three_part_blocked(k4_gate: SQLSecurityGate) -> None:
+    """红队：三段式限定 catalog.db.tbl → catalog 段不在允许清单 → 拦截。"""
+    result = k4_gate.validate_and_rewrite(
+        "SELECT dept_id FROM other_catalog.bisheng.v_jty_audit_events",
+        allowed_dept_ids=None,
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(result.violations)
+
+
+def test_allowed_database_prefix_rls_still_applies(k4_gate: SQLSecurityGate) -> None:
+    """放行侧对照：允许库名前缀下 RLS 行级改写**仍然生效**（不被库前缀绕过）。"""
+    result = k4_gate.validate_and_rewrite(
+        "SELECT dept_id FROM bisheng.v_jty_contract_summary", allowed_dept_ids=[3, 7]
+    )
+    assert result.ok is True
+    assert result.safe_sql is not None
+    assert "(SELECT * FROM bisheng.v_jty_contract_summary WHERE dept_id IN (3, 7))" in result.safe_sql
+
+
+def test_default_gate_rejects_any_db_qualifier() -> None:
+    """缺省 allowed_databases=None → 任何库限定符即拒（Fail-Closed，契约逐字）。"""
+    local_gate = SQLSecurityGate(
+        dialect="mysql",
+        allowed_tables=dict(K4_ALLOWED_TABLES),
+        pii_denylist=set(),
+    )
+    result = local_gate.validate_and_rewrite(
+        "SELECT dept_id FROM bisheng.v_jty_audit_events", allowed_dept_ids=None
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(result.violations)
+
+
+def test_empty_allowed_databases_rejects_qualifier() -> None:
+    """allowed_databases=空集 → 库限定符即拒（Fail-Closed，契约逐字）。"""
+    local_gate = SQLSecurityGate(
+        dialect="mysql",
+        allowed_tables=dict(K4_ALLOWED_TABLES),
+        pii_denylist=set(),
+        allowed_databases=set(),
+    )
+    result = local_gate.validate_and_rewrite(
+        "SELECT dept_id FROM bisheng.v_jty_contract_summary", allowed_dept_ids=None
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(result.violations)
+
+
+def test_restricted_user_audit_view_rejected(k4_gate: SQLSecurityGate) -> None:
+    """红队：受限视野（部门列表非空）查院级专属审计视图 → E_ACADEMY_ONLY_TABLE。"""
+    result = k4_gate.validate_and_rewrite(
+        "SELECT dept_id FROM v_jty_audit_events", allowed_dept_ids=[3, 7]
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert result.violations, "必须给出违规说明"
+    assert CODES.CODE_ACADEMY_ONLY_TABLE in _viol_codes(result.violations)
+
+
+def test_restricted_user_join_audit_and_biz_rejected(k4_gate: SQLSecurityGate) -> None:
+    """红队：受限视野联查审计视图与业务视图 → 整体拒绝（含合法业务表不放行）。"""
+    result = k4_gate.validate_and_rewrite(
+        "SELECT a.dept_id FROM v_jty_audit_events a "
+        "JOIN v_jty_contract_summary b ON a.dept_id = b.dept_id",
+        allowed_dept_ids=[3, 7],
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_ACADEMY_ONLY_TABLE in _viol_codes(result.violations)
+
+
+def test_academy_user_audit_view_allowed(k4_gate: SQLSecurityGate) -> None:
+    """放行侧对照：院级视野（allowed_dept_ids=None）查审计视图 → 放行。"""
+    result = k4_gate.validate_and_rewrite(
+        "SELECT dept_id FROM v_jty_audit_events", allowed_dept_ids=None
+    )
+    assert result.ok is True
+    assert result.safe_sql is not None
+    assert "(SELECT * FROM " not in result.safe_sql  # 院级豁免：无 RLS 改写
+
+
+def test_academy_check_precedes_empty_scope_code(k4_gate: SQLSecurityGate) -> None:
+    """收集阶段先行：受限视野（含空列表）命中院级专属 → 报 E_ACADEMY_ONLY_TABLE，
+    不进入改写阶段（E_EMPTY_DEPT_SCOPE 属改写阶段码，此处不应出现）。"""
+    result = k4_gate.validate_and_rewrite(
+        "SELECT dept_id FROM v_jty_audit_events", allowed_dept_ids=[]
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    codes = _viol_codes(result.violations)
+    assert CODES.CODE_ACADEMY_ONLY_TABLE in codes
+    assert CODES.CODE_EMPTY_DEPT_SCOPE not in codes
+
+
+def test_empty_scope_without_academy_hit_reports_empty_scope() -> None:
+    """既有行为保持：无院级命中时空列表仍报 E_EMPTY_DEPT_SCOPE（契约逐字）。"""
+    local_gate = SQLSecurityGate(
+        dialect="mysql",
+        allowed_tables={"v_jty_contract_summary": "dept_id"},
+        pii_denylist=set(),
+        allowed_databases={"bisheng"},
+        academy_only_tables={"v_jty_audit_events"},
+    )
+    result = local_gate.validate_and_rewrite(
+        "SELECT dept_id FROM v_jty_contract_summary", allowed_dept_ids=[]
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_EMPTY_DEPT_SCOPE in _viol_codes(result.violations)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "PG_SLEEP(10)",
+        "GET_LOCK('synthetic', 100)",
+        "IS_FREE_LOCK('synthetic')",
+        "RELEASE_LOCK('synthetic')",
+        "`pg_sleep`(5)",
+    ],
+    ids=["pg_sleep", "get_lock", "is_free_lock", "release_lock", "backtick-pg_sleep"],
+)
+def test_new_dangerous_functions_blocked(k4_gate: SQLSecurityGate, call: str) -> None:
+    """危险函数增补（契约 K4 逐字）：pg_sleep/get_lock/is_free_lock/release_lock。"""
+    result = k4_gate.validate_and_rewrite(
+        f"SELECT {call} FROM v_jty_audit_events", allowed_dept_ids=None
+    )
+    assert result.ok is False, f"危险函数未被拦截: {call}"
+    assert result.safe_sql is None
+    assert CODES.CODE_DANGEROUS_FUNC in _viol_codes(result.violations)

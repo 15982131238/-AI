@@ -1,10 +1,16 @@
 # -*- coding: utf-8 -*-
-"""tests/test_semantic_catalog.py —— 语义口径文件契约用例（Phase 1C · 分支 A · 契约 K2）。
+"""tests/test_semantic_catalog.py —— 语义口径文件契约用例（Phase 1C · 分支 A · 契约 K2；
+Phase 1D · 分支 F · 契约 K4 增补院级专属与库名白名单）。
 
-验收覆盖（派单 A3 口径的测试化 + 联动）：
+验收覆盖（派单 A3 口径的测试化 + 联动 + Phase 1D F1）：
 - version 恰为 ``"2026.11"``、dialect 恰为 ``"mysql"``（红线 6 逐字）；
 - ``allowed_views`` **恰为 6 个**授权视图（契约 K2 单源真值）；
 - 每个视图含 ``rls_dept_column``、非空 ``metrics``、非空 ``pii_denylist_columns``；
+- Phase 1D：四个审计视图 ``academy_only: true`` 且 ``rls_dept_column`` 为 null
+  （裁决 J2）；两个业务视图仍 ``rls_dept_column: dept_id`` 且无院级专属标记；
+  顶层 ``allowed_databases == ["bisheng"]``（合成占位）；
+- ``_validate_catalog`` Fail-Closed 正反用例：academy_only 与非空 rls_dept_column
+  互斥违例 → 拒绝；allowed_databases 形态违例 → 拒绝；当前真源 → 通过；
 - ``authorized_roles`` 非空且与 ``routers.smart_query.AUTHORIZED_ROLES`` 联动一致
   （契约 K3：路由角色键唯一来源即口径文件）；
 - 从口径文件构建的门禁（``routers.smart_query.GATE``）对合法/违规样本行为正确
@@ -85,15 +91,125 @@ def test_catalog_covers_four_audit_views() -> None:
 
 
 def test_catalog_every_view_has_required_fields() -> None:
-    """每个视图必含 rls_dept_column / 非空 metrics / 非空 pii_denylist_columns。"""
+    """每个视图必含 rls_dept_column / 非空 metrics / 非空 pii_denylist_columns。
+
+    Phase 1D（裁决 J2）契约变更说明：rls_dept_column 的取值集合由契约 K4 约束为
+    二值 —— 四个审计视图为 null（收归院级专属），两个业务视图为 "dept_id"；
+    期望据此按契约更新（非迁就实现的集合外改值）。
+    """
     catalog = _load_catalog()
     for name, spec in catalog["allowed_views"].items():
-        assert spec.get("rls_dept_column") == "dept_id", f"{name} 的 RLS 列必须是 dept_id"
+        if name in EXPECTED_AUDIT_VIEWS:
+            assert spec.get("rls_dept_column") is None, (
+                f"{name}（审计视图）的 RLS 列必须为 null（裁决 J2：院级专属）"
+            )
+        else:
+            assert spec.get("rls_dept_column") == "dept_id", (
+                f"{name}（业务视图）的 RLS 列必须是 dept_id"
+            )
         metrics = spec.get("metrics")
         assert isinstance(metrics, dict) and metrics, f"{name} 缺少 metrics"
         pii = spec.get("pii_denylist_columns")
         assert isinstance(pii, list) and pii, f"{name} 缺少 pii_denylist_columns"
         assert all(isinstance(c, str) and c for c in pii), f"{name} 的 PII 列含空项"
+
+
+# ---------------------------------------------------------------------------
+# Phase 1D 契约 K4：院级专属布局 + 库名白名单 + _validate_catalog Fail-Closed
+# ---------------------------------------------------------------------------
+def test_catalog_academy_only_layout_matches_j2() -> None:
+    """四个审计视图 academy_only: true 且 rls_dept_column 为 null；两个业务视图
+    无院级专属标记（裁决 J2 的口径文件侧布局守卫）。"""
+    catalog = _load_catalog()
+    for name in EXPECTED_AUDIT_VIEWS:
+        spec = catalog["allowed_views"][name]
+        assert spec.get("academy_only") is True, f"{name} 必须标记 academy_only: true"
+        assert spec.get("rls_dept_column") is None, f"{name} 的 rls_dept_column 必须为 null"
+    for name in EXPECTED_VIEWS - EXPECTED_AUDIT_VIEWS:
+        spec = catalog["allowed_views"][name]
+        assert not spec.get("academy_only"), f"{name}（业务视图）不得标记院级专属"
+        assert spec.get("rls_dept_column") == "dept_id"
+
+
+def test_catalog_allowed_databases_literal() -> None:
+    """顶层 allowed_databases 恰为 ["bisheng"]（合成占位，契约 K4 逐字）。"""
+    dbs = _load_catalog().get("allowed_databases")
+    assert dbs == ["bisheng"], f"allowed_databases 必须恰为 ['bisheng']，实际 {dbs!r}"
+
+
+def _base_catalog() -> dict:
+    """构造一份满足契约的最小合成口径（供 Fail-Closed 正反用例派生）。"""
+    return {
+        "version": "2026.11",
+        "dialect": "mysql",
+        "allowed_databases": ["bisheng"],
+        "allowed_views": {
+            "v_jty_contract_summary": {
+                "rls_dept_column": "dept_id",
+                "metrics": {"cnt": "COUNT(*) -- 合成口径"},
+                "pii_denylist_columns": ["client_contact_phone"],
+            }
+        },
+    }
+
+
+def test_validate_catalog_accepts_contract_shaped_catalog() -> None:
+    """正例：契约形态的合成口径通过校验（含互斥布局的两种合法形态）。"""
+    smart_query = importlib.import_module("routers.smart_query")
+    catalog = _base_catalog()
+    catalog["allowed_views"]["v_jty_audit_events"] = {
+        "rls_dept_column": None,
+        "academy_only": True,
+        "metrics": {"n": "COUNT(*) -- 合成口径"},
+        "pii_denylist_columns": ["operator_id_card"],
+    }
+    smart_query._validate_catalog(catalog)  # 不抛异常即通过
+
+
+def test_validate_catalog_rejects_academy_with_rls_column() -> None:
+    """反例（互斥 Fail-Closed）：academy_only: true 且 rls_dept_column 非空 → 拒绝。"""
+    smart_query = importlib.import_module("routers.smart_query")
+    catalog = _base_catalog()
+    catalog["allowed_views"]["v_jty_audit_events"] = {
+        "rls_dept_column": "dept_id",
+        "academy_only": True,
+        "metrics": {"n": "COUNT(*) -- 合成口径"},
+        "pii_denylist_columns": ["operator_id_card"],
+    }
+    try:
+        smart_query._validate_catalog(catalog)
+    except ValueError as exc:
+        assert "academy_only" in str(exc) and "rls_dept_column" in str(exc), (
+            f"报错须可定位到互斥两键，实际：{exc}"
+        )
+    else:
+        raise AssertionError("互斥违例必须被拒绝（Fail-Closed 空转 = 校验失效）")
+
+
+def test_validate_catalog_rejects_bad_allowed_databases() -> None:
+    """反例：allowed_databases 形态非法（非列表 / 空列表 / 非字符串项）→ 拒绝。"""
+    smart_query = importlib.import_module("routers.smart_query")
+    for bad in ([], "bisheng", [123], ["bisheng", ""]):
+        catalog = _base_catalog()
+        catalog["allowed_databases"] = bad
+        try:
+            smart_query._validate_catalog(catalog)
+        except ValueError:
+            continue
+        raise AssertionError(f"allowed_databases={bad!r} 必须被拒绝（Fail-Closed）")
+
+
+def test_validate_catalog_rejects_missing_keys() -> None:
+    """反例：缺 rls_dept_column / 空 pii / version 漂移 → 拒绝（既有 Fail-Closed）。"""
+    smart_query = importlib.import_module("routers.smart_query")
+    bad = _base_catalog()
+    del bad["allowed_views"]["v_jty_contract_summary"]["rls_dept_column"]
+    try:
+        smart_query._validate_catalog(bad)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("缺 rls_dept_column 必须被拒绝")
 
 
 def test_catalog_authorized_roles_non_empty_and_synthetic() -> None:

@@ -173,12 +173,15 @@ def create_app(
     try:
         from .routers.smart_query import router as smart_query_router
         from .routers.audit_views import router as audit_views_router
+        from .routers.admin_members import router as admin_members_router
     except ImportError:  # 平铺导入（sys.path.insert(0, 'jty-extensions/app')）
         from routers.smart_query import router as smart_query_router
         from routers.audit_views import router as audit_views_router
+        from routers.admin_members import router as admin_members_router
 
     app.include_router(smart_query_router)
     app.include_router(audit_views_router)
+    app.include_router(admin_members_router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

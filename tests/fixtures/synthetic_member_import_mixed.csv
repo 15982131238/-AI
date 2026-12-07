@@ -1,0 +1,16 @@
+用户名,姓名,部门,角色,邮箱,手机号
+,无用户名,路线一所,普通成员,,
+syn_bad name!,非法用户名,路线一所,普通成员,,
+syn_noname,,路线一所,普通成员,,
+syn_nodept,无部门,,普通成员,,
+syn_baddept,部门不存在,火星所,普通成员,,
+syn_norole,角色为空,路线一所,,
+syn_badrole,角色不正确,路线一所,超管,,
+syn_bademail,邮箱不正确,路线一所,只读成员,不是邮箱,
+syn_badphone,手机号不正确,路线一所,ADMIN,,12345
+syn_cols,列数不足,路线一所
+synthetic_zhang,已占用用户名,路线一所,普通成员,,
+syn_dup_a,文件内重复甲,桥隧所,普通成员,,
+SYN_DUP_A,文件内重复乙,桥隧所,普通成员,,
+syn_good_b,导入合格乙,信息中心,只读成员,syn_good_b@synthetic.invalid,13900000020
+syn_good_c,导入合格丙,院本部,member,,

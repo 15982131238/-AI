@@ -123,6 +123,10 @@ ENV_EXAMPLE_REAL_SECRET = load_fixture("synthetic_env_example_real_secret.txt")
 ENV_EXAMPLE_MISSING_FLAG = load_fixture("synthetic_env_example_missing_flag.txt")
 ENV_EXAMPLE_CONTRACT_PLACEHOLDER = load_fixture("synthetic_env_example_contract_placeholder.txt")
 
+# K9（批次 20261205-1710-phase1d）：测试夹具降级规则的合成样本树
+# （相对 --source-dir 解析路径特征：树内含降级正例 5 个 + 高危正例 2 个）
+SYNTHETIC_PHASE0_TREE = FIXTURES_DIR / "synthetic_phase0_tree"
+
 # 高危路由期望：path -> pattern 标签
 EXPECTED_HIGH_RISK = {
     "/api/v2/workflow/invoke": "workflow_invoke",
@@ -374,3 +378,116 @@ def test_env_example_high_entropy_without_placeholder_flagged(tmp_path: Path) ->
     jwt_check = next(c for c in env_check["checks"] if c["key"] == "BISHENG_JWT_SECRET")
     assert jwt_check["status"] == "suspected_real_secret" and jwt_check["severity"] == "high"
     assert report["high_risk_count"] >= 1
+
+
+# ===========================================================================
+# K9（批次 20261205-1710-phase1d）：测试目录 / 测试夹具文件降级规则
+# ===========================================================================
+
+# 特征集正例：命中任一特征即视为测试夹具路径
+K9_POSITIVE_CASES = [
+    "src/backend/test/fixtures/mock_services.py",   # ① test 目录段（上游基座实况形态）
+    "tests/unit/mock_settings.py",                  # ① tests 目录段
+    "deep/nested/test/helper.py",                   # ① test 目录段（深层）
+    "pkg/test_helper.py",                           # ② test_*.py
+    "pkg/service_test.py",                          # ② *_test.py
+    "conftest.py",                                  # ② conftest.py（根目录，无目录段）
+    "tests/conftest.py",                            # ② conftest.py（tests 段内）
+    "fixtures/mock_services.py",                    # ③ fixtures/ + mock
+    "fixtures/fixture_tools.py",                    # ③ fixtures/ + fixture
+]
+# 特征集负例：一个特征都不命中，禁止降级（防过宽实现）
+K9_NEGATIVE_CASES = [
+    "app/config/settings.py",          # 生产路径
+    "latest/settings.py",              # "test" 仅是子串（目录段必须整段精确匹配）
+    "attest/foo.py",                   # 同上
+    "tests_helper.py",                 # "test_" 前缀不成立（tests_ ≠ test_）
+    "contest.py",                      # 文件名含 "test" 子串但非测试形态
+    "fixtures/plain_settings.py",      # ③ fixtures/ 段但文件名不含 mock/fixture
+    "user/services/mock_service.py",   # 文件名含 mock 但不在 fixtures/ 段下
+    "core/config/settings.py",         # 上游空默认所在的生产路径
+]
+
+
+def test_k9_relpath_feature_matrix() -> None:
+    """路径特征判定矩阵：正例全命中、负例全不命中（判据=相对路径形态本身）。"""
+    audit = load_audit_module()
+    for rel in K9_POSITIVE_CASES:
+        assert audit.is_test_fixture_relpath(rel), f"正例未命中: {rel}"
+    for rel in K9_NEGATIVE_CASES:
+        assert not audit.is_test_fixture_relpath(rel), f"负例被误判: {rel}"
+
+
+def test_k9_downgrades_test_fixture_findings(tmp_path: Path) -> None:
+    """CLI 正反对照（正）：测试夹具默认值降为提示且保留原命中位置。"""
+    proc = run_cli(["--source-dir", str(SYNTHETIC_PHASE0_TREE),
+                    "--json", str(tmp_path / "r.json")])
+    assert proc.returncode == 0, f"非 strict 模式应退出 0，实际 {proc.returncode}\n{proc.stderr}"
+
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    findings = report["source_scan"]["findings"]
+    downgraded = [f for f in findings if f["reason"] == "test_fixture_default"]
+    assert len(downgraded) == 5, f"应恰有 5 条降级发现，实际: {[(f['file_rel'], f['reason']) for f in findings]}"
+    for f in downgraded:
+        assert f["severity"] == "info"
+        assert f["original_severity"] == "high" and f["original_reason"] == "hardcoded_default_value"
+        # 透明不隐藏：原命中位置（文件 + 行号）保留
+        assert f["file_rel"] and f["line_no"] >= 1
+        assert Path(f["file"]).name == Path(f["file_rel"]).name
+    # 覆盖特征集各形态：tests/ 段、conftest.py、test_*.py、*_test.py、fixtures/+mock
+    downgraded_rel = sorted(f["file_rel"].replace("\\", "/") for f in downgraded)
+    assert downgraded_rel == [
+        "fixtures/mock_services.py",
+        "pkg/service_test.py",
+        "pkg/test_helper.py",
+        "tests/conftest.py",
+        "tests/unit/mock_settings.py",
+    ]
+    summary = report["source_scan"]["summary"]
+    assert summary["test_fixture_downgraded"] == 5
+    assert summary["info"] == 5
+
+
+def test_k9_non_test_hardcoded_still_high_strict_exit_2(tmp_path: Path) -> None:
+    """CLI 正反对照（反）：非测试路径硬编码默认值仍判高危，--strict → 2。"""
+    proc = run_cli(["--source-dir", str(SYNTHETIC_PHASE0_TREE), "--strict"])
+    assert proc.returncode == 2, (
+        f"非测试路径高危正例存在时 --strict 应退出 2，实际 {proc.returncode}\n"
+        f"stdout: {proc.stdout}\nstderr: {proc.stderr}"
+    )
+
+    report_path = tmp_path / "r2.json"
+    proc = run_cli(["--source-dir", str(SYNTHETIC_PHASE0_TREE), "--json", str(report_path)])
+    assert proc.returncode == 0
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    findings = report["source_scan"]["findings"]
+    high = [f for f in findings if f["severity"] == "high"]
+    high_rel = sorted(f["file_rel"].replace("\\", "/") for f in high)
+    # app/config/settings.py（生产路径）与 fixtures/plain_settings.py（③负例）均不降级
+    assert high_rel == ["app/config/settings.py", "fixtures/plain_settings.py"], (
+        f"高危正例集合不符（禁止全局降级/关闭规则）: {high_rel}"
+    )
+    assert report["high_risk_count"] == 2
+
+
+def test_k9_empty_default_downgraded_inside_test_only(tmp_path: Path) -> None:
+    """空字符串默认值同样属"默认值"：测试路径下降级，生产路径保持中危。"""
+    audit_src = tmp_path / "src"
+    (audit_src / "app").mkdir(parents=True)
+    (audit_src / "tests").mkdir()
+    empty_default_line = "jwt_secret: str = \"\"\n"
+    # 生产路径：保持 medium（empty_default_value，上游安全设计定性见 classify docstring）
+    (audit_src / "app" / "settings.py").write_text(empty_default_line, encoding="utf-8")
+    # 测试路径：降级为提示（test_fixture_default）
+    (audit_src / "tests" / "conftest.py").write_text(empty_default_line, encoding="utf-8")
+
+    proc = run_cli(["--source-dir", str(audit_src), "--json", str(tmp_path / "r.json")])
+    assert proc.returncode == 0
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    findings = report["source_scan"]["findings"]
+    by_rel = {f["file_rel"].replace("\\", "/"): f for f in findings}
+    app_entry = by_rel["app/settings.py"]
+    assert app_entry["severity"] == "medium" and app_entry["reason"] == "empty_default_value"
+    conf_entry = by_rel["tests/conftest.py"]
+    assert conf_entry["severity"] == "info" and conf_entry["reason"] == "test_fixture_default"
+    assert conf_entry["original_reason"] == "empty_default_value"

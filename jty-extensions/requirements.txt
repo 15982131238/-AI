@@ -4,6 +4,11 @@
 # 本批环境实测锁定版本（派单 K8：严禁改版本号）：
 sqlglot==30.35.0
 
-# 以下为本机已装的运行时依赖（部署时由 CI/compose 安装，契约 K8 注明行）：
-#   PyJWT==2.13.0  —— core/auth.py JWT 验签（裁决 J6：请求时 Fail-Closed）
-#   redis==5.0.0   —— 身份复核 seam 的运行时客户端（单测用 stub，不连真 Redis）
+# 以下为本机已装的运行时依赖（部署时由 CI/compose 安装）：
+#   （原以注释行注明，attempt-2 P1-1 提升为钉版行：值不变，仅改呈现，
+#    便于依赖声明守卫测试统一解析 name==version 记号）
+PyJWT==2.13.0  # core/auth.py JWT 验签（裁决 J6：请求时 Fail-Closed）
+redis==5.0.0   # 身份复核 seam 的运行时客户端（单测用 stub，不连真 Redis）
+
+# 批次 20261205-1710-phase1d 分支B P1-1：services/member_backend.py 顶层依赖
+httpx==0.28.1

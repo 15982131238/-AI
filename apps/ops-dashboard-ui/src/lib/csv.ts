@@ -1,11 +1,14 @@
 /**
- * src/lib/csv.ts —— 审计事件 CSV 导出（纯前端 Blob，无后端写接口）
+ * src/lib/csv.ts —— CSV 导出（纯前端 Blob，无后端写接口）
  *
- * 红线 6：看板只读，不自建写接口；导出仅把已拉取的只读视图结果本地转存。
+ * 红线 6：看板只读，不自建写接口；导出仅把已拉取的只读数据在浏览器本地转存。
+ * 「所见即所得」：调用方传入的行集就是用户当前筛选范围内的数据，本模块不做任何
+ * 回退或补全 —— 筛选结果为空时只输出列名行（空表），绝不回退为导出全量。
  * BOM 头保证 Excel 打开中文不乱码；含逗号/引号/换行的单元格按 RFC 4180 转义。
  */
 
-import type { AuditViewRow } from './types';
+/** 一行导出数据（每个元素对应一列的展示文本，列名由调用方以中文传入） */
+export type CsvRow = readonly string[];
 
 function escapeCsvCell(text: string): string {
   if (text.includes('"') || text.includes(',') || text.includes('\n') || text.includes('\r')) {
@@ -15,26 +18,18 @@ function escapeCsvCell(text: string): string {
   return text;
 }
 
-/** 行集 → CSV 文本（首行列名） */
-export function toCsv(columns: readonly string[], rows: readonly AuditViewRow[]): string {
-  const lines: string[] = [columns.map((c) => escapeCsvCell(c)).join(',')];
+/** 行集 → CSV 文本（首行为列名；行集为空时仅有列名行） */
+export function toCsv(headers: readonly string[], rows: readonly CsvRow[]): string {
+  const lines: string[] = [headers.map((header) => escapeCsvCell(header)).join(',')];
   for (const row of rows) {
-    const cells = columns.map((c) => escapeCsvCell(cellText(row[c])));
-    lines.push(cells.join(','));
+    lines.push(row.map((cell) => escapeCsvCell(cell)).join(','));
   }
   return lines.join('\r\n');
 }
 
-function cellText(cell: AuditViewRow[string] | undefined): string {
-  if (cell === undefined || cell === null) {
-    return '';
-  }
-  return String(cell);
-}
-
 /** 触发浏览器下载 CSV（带 BOM） */
-export function downloadCsv(filename: string, columns: readonly string[], rows: readonly AuditViewRow[]): void {
-  const blob = new Blob([`\uFEFF${toCsv(columns, rows)}`], { type: 'text/csv;charset=utf-8' });
+export function downloadCsv(filename: string, headers: readonly string[], rows: readonly CsvRow[]): void {
+  const blob = new Blob([`\uFEFF${toCsv(headers, rows)}`], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;

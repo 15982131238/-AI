@@ -1,148 +1,124 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import AuditEventsTable from './components/AuditEventsTable';
-import DailyChatMetricsCards from './components/DailyChatMetricsCards';
-import DeptTokenChart from './components/DeptTokenChart';
-import KbAssetSummaryCard from './components/KbAssetSummaryCard';
+import DeptCallChart from './components/DeptCallChart';
+import KbSpaceTable from './components/KbSpaceTable';
+import OpsErrorBanner from './components/OpsErrorBanner';
+import OpsKpiCards from './components/OpsKpiCards';
+import OpsTabs from './components/OpsTabs';
 import OpsTopBar from './components/OpsTopBar';
-import { fetchAuditView } from './lib/api';
+import TokenTrendChart from './components/TokenTrendChart';
 import { downloadCsv } from './lib/csv';
-import type { AuditViewName, TimeRange, ViewLoadResult } from './lib/types';
-import { AUDIT_VIEW_NAMES } from './lib/types';
-import { filterRowsByRecentDays } from './lib/view';
-import { tokens } from './theme/tokens';
+import {
+  DASHBOARD_TABS,
+  buildAuditExportTable,
+  buildExportFilename,
+  buildKbExportTable,
+  buildKpiCards,
+  tabScopeLabel,
+} from './lib/labels';
+import type { DashboardTab } from './lib/labels';
+import type { AuditRecordScope } from './lib/auditActions';
+import type { TimeRange, ViewLoadResult } from './lib/types';
+import { useAuditViews } from './lib/useAuditViews';
 
 /**
  * src/App.tsx —— 运营审计看板主页面（仅管理员，RBAC 入口见主工作台侧栏）
  *
- * 数据边界（宪法红线 6）：只消费 4 个只读审计视图（K3），不自建任何写接口；
- * 顶栏深海蓝白字、画布纯白，四个数据区对应四个视图。
+ * 数据边界（宪法红线 6）：只消费 4 个只读审计视图，不自建任何写接口。
+ * 布局（ui-spec 第 4 节 B「布局落地口径」）：
+ *   顶栏（返回工作台 / 标题 / 关于 / 时间范围 / 导出）
+ *   → KPI 四卡 → 左右两图（时序区）→ 页签区（审计记录 · 知识空间明细）。
+ * 时间范围只作用于时序数据区；存量区标注「实时存量」。
+ * 导出「所见即所得」：导出当前页签在当前筛选范围内的数据，筛选为空时导出空表。
+ * 加载失败时界面只显示通俗提示，技术细节（错误原文）只进浏览器控制台。
  */
 
-/** 初始加载态：四视图均为「未加载」（resp 与 error 同时为 null = loading） */
-function makeInitialResults(): Record<AuditViewName, ViewLoadResult> {
-  return {
-    v_jty_daily_chat_metrics: { viewName: 'v_jty_daily_chat_metrics', resp: null, error: null },
-    v_jty_dept_token_usage: { viewName: 'v_jty_dept_token_usage', resp: null, error: null },
-    v_jty_kb_asset_summary: { viewName: 'v_jty_kb_asset_summary', resp: null, error: null },
-    v_jty_audit_events: { viewName: 'v_jty_audit_events', resp: null, error: null },
-  };
-}
-
 export default function App() {
-  const [results, setResults] = useState<Record<AuditViewName, ViewLoadResult>>(makeInitialResults);
-  const [loading, setLoading] = useState(true);
   const [reloadTick, setReloadTick] = useState(0);
+  const views = useAuditViews(reloadTick);
   const [timeRange, setTimeRange] = useState<TimeRange>('30d');
+  const [activeTab, setActiveTab] = useState<DashboardTab>('audit');
+  const [auditScope, setAuditScope] = useState<AuditRecordScope>('all');
+  // 统计区间以进入页面的时刻为基准，避免停留期间「今天」漂移导致口径前后不一
+  const [now] = useState(() => new Date());
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let cancelled = false;
-    setLoading(true);
-    void Promise.all(
-      AUDIT_VIEW_NAMES.map(async (viewName): Promise<ViewLoadResult | null> => {
-        try {
-          const resp = await fetchAuditView(viewName, controller.signal);
-          return { viewName, resp, error: null };
-        } catch (cause) {
-          if (controller.signal.aborted || cancelled) {
-            return null;
-          }
-          return {
-            viewName,
-            resp: null,
-            error: cause instanceof Error ? cause.message : '未知加载错误',
-          };
-        }
-      }),
-    ).then((settled) => {
-      if (cancelled) {
-        return;
-      }
-      const next = makeInitialResults();
-      for (const item of settled) {
-        if (item !== null) {
-          next[item.viewName] = item;
-        }
-      }
-      setResults(next);
-      setLoading(false);
-    });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [reloadTick]);
+  const kpis = useMemo(
+    () => buildKpiCards(views.daily, views.token, views.kb, views.audit, timeRange, now),
+    [views.daily, views.token, views.kb, views.audit, timeRange, now],
+  );
 
-  const auditResult = results.v_jty_audit_events;
+  const activeResp = activeTab === 'audit' ? views.audit.resp : views.kb.resp;
 
   const handleExport = useCallback(() => {
-    const resp = auditResult.resp;
-    if (resp === null) {
+    const tab = DASHBOARD_TABS.find((item) => item.key === activeTab);
+    if (tab === undefined) {
       return;
     }
-    const filtered = filterRowsByRecentDays(resp, ['event_time'], timeRange);
-    const rows = filtered.length > 0 ? filtered : resp.rows;
-    downloadCsv('jty_audit_events.csv', resp.columns, rows);
-  }, [auditResult.resp, timeRange]);
+    const table = activeTab === 'audit'
+      ? buildAuditExportTable(views.audit.resp, timeRange, auditScope, now)
+      : buildKbExportTable(views.kb.resp);
+    const filename = buildExportFilename(tab.label, tabScopeLabel(activeTab, timeRange), now);
+    downloadCsv(filename, table.headers, table.rows);
+  }, [activeTab, auditScope, now, timeRange, views.audit.resp, views.kb.resp]);
 
-  const allFailed = !loading && AUDIT_VIEW_NAMES.every((name) => results[name].error !== null);
+  const handleRetry = useCallback(() => {
+    setReloadTick((tick) => tick + 1);
+  }, []);
+
+  /** 首次加载尚未返回（此时没有数据可显示） */
+  const isPending = (result: ViewLoadResult): boolean => result.resp === null && result.error === null;
 
   return (
-    <div className="flex h-full flex-col" style={{ backgroundColor: tokens.colors.bgCanvas }}>
+    <div className="jty-page flex h-full min-w-0 flex-col" data-testid="ops-app">
       <OpsTopBar
         timeRange={timeRange}
         onTimeRangeChange={setTimeRange}
         onExport={handleExport}
-        exportDisabled={auditResult.resp === null}
+        exportDisabled={activeResp === null}
       />
-
-      {allFailed ? (
-        <div className="px-3 pt-3">
-          <div
-            className="rounded border p-2 text-xs"
-            style={{ borderColor: tokens.colors.danger, color: tokens.colors.danger }}
-            data-testid="ops-all-failed-banner"
-          >
-            数据源不可达：/ext-api/v1/audit/views/ 四个只读视图拉取全部失败，
-            请确认 jty-extensions 服务与同域 Nginx 反代已就绪后重试。
-            <button
-              type="button"
-              className="ml-2 rounded border px-2 py-0.5"
-              style={{ borderColor: tokens.colors.danger, color: tokens.colors.danger }}
-              onClick={() => setReloadTick((tick) => tick + 1)}
-              data-testid="ops-retry"
-            >
-              重试
-            </button>
+      <main className="flex min-w-0 flex-1 flex-col overflow-y-auto px-4 py-4" data-testid="ops-canvas">
+        <div className="mx-auto flex w-full min-w-0 max-w-[1600px] flex-col gap-4">
+          <OpsErrorBanner failedCount={views.failedCount} onRetry={handleRetry} />
+          <OpsKpiCards cards={kpis} />
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            <DeptCallChart
+              resp={views.token.resp}
+              pending={isPending(views.token)}
+              refreshing={views.loading}
+              failed={views.token.error !== null}
+              timeRange={timeRange}
+              now={now}
+            />
+            <TokenTrendChart
+              resp={views.token.resp}
+              pending={isPending(views.token)}
+              refreshing={views.loading}
+              failed={views.token.error !== null}
+              timeRange={timeRange}
+              now={now}
+            />
           </div>
+          <OpsTabs active={activeTab} onChange={setActiveTab} />
+          {activeTab === 'audit' ? (
+            <AuditEventsTable
+              resp={views.audit.resp}
+              pending={isPending(views.audit)}
+              refreshing={views.loading}
+              failed={views.audit.error !== null}
+              timeRange={timeRange}
+              scope={auditScope}
+              onScopeChange={setAuditScope}
+              now={now}
+            />
+          ) : (
+            <KbSpaceTable
+              resp={views.kb.resp}
+              pending={isPending(views.kb)}
+              refreshing={views.loading}
+              failed={views.kb.error !== null}
+            />
+          )}
         </div>
-      ) : null}
-
-      <main className="flex flex-1 flex-col gap-3 overflow-y-auto p-3" data-testid="ops-canvas">
-        <DailyChatMetricsCards
-          resp={results.v_jty_daily_chat_metrics.resp}
-          error={results.v_jty_daily_chat_metrics.error}
-          loading={loading}
-        />
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          <DeptTokenChart
-            resp={results.v_jty_dept_token_usage.resp}
-            error={results.v_jty_dept_token_usage.error}
-            loading={loading}
-            timeRange={timeRange}
-          />
-          <KbAssetSummaryCard
-            resp={results.v_jty_kb_asset_summary.resp}
-            error={results.v_jty_kb_asset_summary.error}
-            loading={loading}
-          />
-        </div>
-        <AuditEventsTable
-          resp={auditResult.resp}
-          error={auditResult.error}
-          loading={loading}
-          timeRange={timeRange}
-        />
       </main>
     </div>
   );

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-assert_nginx_40301.py —— C-4 门禁断言：Nginx 40301 拦截层静态验收（Phase 1C 分支 deploy）
+assert_nginx_40301.py —— C-4 门禁断言：Nginx 40301 拦截层静态验收（Phase 1C 分支 deploy；
+Phase 1D 分支 deploy 增补 NG-20~22：成员管理页静态接入）
 
 依据：
   - CLAUDE.md 第 2 节红线 3（Web 端技能执行面三层封堵之 Nginx 拦截层）
   - 00_plan.md §3-K4（40301 断言口径）/ §3-K3（/ext-api/ 结尾斜杠剥前缀映射）
+  - 00_plan.md §3-K6（Phase 1D：/apps/member-admin/ 静态接入 + 三应用目录口径一致 +
+    回退目标前缀约束，断言 NG-20/21/22）
   - docs/交通院企业AI平台实施方案.md §6.1 关键代码示例 3
 
 断言设计（防空转 / 防跨注释命中）：
@@ -14,7 +17,9 @@ assert_nginx_40301.py —— C-4 门禁断言：Nginx 40301 拦截层静态验�
   2. 采用轻量花括号块解析器提取 upstream / server / location 块，
      proxy_buffering off、return 403 等指令必须落在**对应块内**才算通过；
   3. 403 响应体逐字比对（恰为 K4 报文，多一字少一字都失败）；
-  4. 全文（含注释）禁止真实内网 IP / loopback 地址（红线 7）。
+  4. 全文（含注释）禁止真实内网 IP / loopback 地址（红线 7）；
+  5. NG-20/21/22（Phase 1D）：member-admin location 块 alias/try_files 逐字
+     断言、三应用静态目录口径一致断言、try_files 回退目标前缀断言。
 
 用法（退出码一律重定向落盘后直测，严禁管道取码）：
   python scripts/assert_nginx_40301.py            # B1：校验 deploy/nginx/jty-ai.conf
@@ -375,6 +380,51 @@ def collect_items(raw_text: str) -> list[tuple[str, bool, str]]:
             f"注释已写明剥前缀映射：{src} → {dst}",
             f"conf 注释必须写明剥前缀映射：{src} → {dst}",
         )
+
+    # ---- NG-20：成员管理页静态接入（Phase 1D K6，alias/try_files 逐字） ----
+    member_admin_header = "location /apps/member-admin/"
+    member_body = find_block(blocks, member_admin_header)
+    add(
+        "NG-20-MEMBER-ADMIN-LOCATION",
+        member_body is not None
+        and "alias /usr/share/nginx/jty-apps/member-admin/dist/;" in member_body
+        and "try_files $uri $uri/ /apps/member-admin/index.html;" in member_body,
+        "location /apps/member-admin/ 存在且 alias/try_files 逐字符合 K6 契约（剔除注释后的正文层面）",
+        "必须存在 location /apps/member-admin/ 且含逐字指令 alias "
+        "/usr/share/nginx/jty-apps/member-admin/dist/; 与 try_files $uri $uri/ "
+        "/apps/member-admin/index.html;（K6）",
+    )
+
+    # ---- NG-21：三应用静态目录口径一致（Phase 1D K6） ----
+    apps_three = ("smart-query", "ops-dashboard", "member-admin")
+    consistent = True
+    for app in apps_three:
+        app_body = find_block(blocks, f"location /apps/{app}/")
+        if app_body is None or f"alias /usr/share/nginx/jty-apps/{app}/dist/;" not in app_body:
+            consistent = False
+            break
+    add(
+        "NG-21-APPS-STATIC-DIR-CONSISTENT",
+        consistent,
+        "三应用静态目录口径一致：alias /usr/share/nginx/jty-apps/<app>/dist/"
+        "（smart-query / ops-dashboard / member-admin）",
+        "三应用（smart-query / ops-dashboard / member-admin）必须统一口径 "
+        "alias /usr/share/nginx/jty-apps/<app>/dist/;",
+    )
+
+    # ---- NG-22：member-admin try_files 回退目标前缀（Phase 1D K6） ----
+    fallback_ok = False
+    if member_body is not None:
+        m_try = re.search(r"try_files\s+([^;]+);", member_body)
+        if m_try is not None:
+            try_tokens = m_try.group(1).split()
+            fallback_ok = bool(try_tokens) and try_tokens[-1].startswith("/apps/member-admin/")
+    add(
+        "NG-22-MEMBER-ADMIN-FALLBACK-PREFIX",
+        fallback_ok,
+        "member-admin 的 try_files 回退目标落在 /apps/member-admin/ 前缀下（SPA 回退不出应用边界）",
+        "member-admin 的 try_files 最后回退目标必须以 /apps/member-admin/ 为前缀",
+    )
 
     return items
 
