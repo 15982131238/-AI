@@ -1,0 +1,79 @@
+# =============================================================================
+# jty-extensions 镜像构建与冒烟门禁（批次 20261207-2103-launch-blockers · 分支 B · 契约 K12）
+# ----------------------------------------------------------------------------
+# 依据：
+#   - CLAUDE.md 第 2 节红线 7（仓库零密钥）：本工作流**不写入**任何密钥字面量，
+#     冒烟所需的合成密钥在**运行期**用 secrets 随机生成（源码零字面量）；
+#   - 契约 K12（构建 → Fail-Closed 负向 → 冒烟三段式）
+# 口径：
+#   1. 镜像定义唯一真源 jty-extensions/Dockerfile（基础镜像 python:3.11-slim-bookworm）；
+#   2. 负向步骤：缺关键环境变量时应用必须**启动失败**（app/main.py:312 import 即
+#      Fail-Closed）——若容器竟然成功启动并退出 0，则视为契约破裂，步骤 exit 1；
+#   3. 冒烟步骤：注入运行期生成的合成环境后 /healthz 须返回 {"status":"ok",...}。
+# =============================================================================
+
+name: ci-image
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  image-gate:
+    name: jty-extensions 镜像构建与冒烟（构建 + Fail-Closed + 健康探针）
+    runs-on: ubuntu-latest
+    steps:
+      # 1. 检出源码（镜像构建上下文在仓库根的 jty-extensions/ 目录）
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      # 2. 构建镜像（依赖清单为单一真源 jty-extensions/requirements.txt）
+      - name: 构建 jty-extensions 镜像
+        run: docker build -t jty-extensions:ci ./jty-extensions
+
+      # 3. Fail-Closed 负向验证：不给任何环境变量，应用必须启动失败
+      #    （app/main.py:312 `app = create_app()` 在 import 期校验配置）
+      - name: Fail-Closed 负向验证（无环境变量必须启动失败）
+        run: |
+          set +e
+          docker run --rm jty-extensions:ci
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "契约破裂：缺少 JTY_MODEL_* 环境变量时应用竟然成功启动（退出码 0），Fail-Closed 失效"
+            exit 1
+          fi
+          echo "Fail-Closed 负向验证通过：容器退出码 $rc（非 0，符合预期）"
+
+      # 4. 冒烟：注入运行期生成的合成环境后启动容器，探 /healthz
+      - name: 冒烟验证（合成环境 + 健康探针）
+        run: |
+          set -euo pipefail
+          export JTY_MODEL_UPSTREAM_BASE_URL="https://example.invalid/v1"
+          export JTY_MODEL_API_KEY="$(python -c 'import secrets;print(secrets.token_hex(24))')"
+          export JTY_MODEL_UPSTREAM_PROFILE=responses
+          docker run -d --rm --name jty-ext-ci -p 127.0.0.1:18090:8090 \
+            -e JTY_MODEL_UPSTREAM_BASE_URL \
+            -e JTY_MODEL_API_KEY \
+            -e JTY_MODEL_UPSTREAM_PROFILE \
+            jty-extensions:ci
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18090/healthz > /tmp/jty_healthz.json; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "健康探针 30 次轮询内未成功"
+            docker logs jty-ext-ci || true
+            exit 1
+          fi
+          cat /tmp/jty_healthz.json
+          grep -q '"status":"ok"' /tmp/jty_healthz.json
+          docker logs jty-ext-ci
+          docker stop jty-ext-ci

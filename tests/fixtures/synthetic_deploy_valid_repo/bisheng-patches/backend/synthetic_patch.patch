@@ -1,0 +1,4 @@
+--- a/src/backend/bisheng/main.py
++++ b/src/backend/bisheng/main.py
+@@ -1,1 +1,2 @@
++# 合成夹具补丁：仅用于验证补丁目标路径到容器路径的映射

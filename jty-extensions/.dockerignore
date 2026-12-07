@@ -1,0 +1,46 @@
+# =============================================================================
+# jty-extensions 构建上下文排除清单（契约 K8）
+# 目标：镜像构建上下文**绝不**包含密钥文件、缓存产物、批次运行痕迹与测试数据。
+# 依据：CLAUDE.md 第 2 节红线 7（仓库零密钥；deploy/.env、.env 绝不入镜像）。
+# =============================================================================
+
+# 密钥与本地配置（红线 7：真实值只存在于部署机本地 .env / 密钥管理系统）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python 缓存与构建产物
+__pycache__
+*.pyc
+*.pyo
+*$py.class
+*.so
+.pytest_cache
+.mypy_cache
+.ruff_cache
+build
+dist
+*.egg-info/
+
+# 虚拟环境（镜像内一律用系统解释器 + pip 安装，不带本地 venv）
+.venv
+venv
+env
+
+# 批次运行痕迹与流程元数据
+_branch_products
+.workflow
+
+# 版本控制与编辑器痕迹
+.git
+.gitignore
+.idea
+.vscode
+*.swp
+
+# 测试与文档（运行镜像不需要）
+tests/
+*.md
+!README.md

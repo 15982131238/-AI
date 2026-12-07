@@ -1,0 +1,11 @@
+# 合成夹具：运行时依赖清单（正例）——逐行精确钉版，无范围写法
+fastapi==0.136.3
+starlette==0.52.1
+uvicorn==0.48.0
+PyYAML==6.0.2
+PyJWT==2.13.0
+httpx==0.28.1
+redis==5.0.0
+sqlglot==30.35.0
+python-multipart==0.0.30
+pypdfium2==5.10.1

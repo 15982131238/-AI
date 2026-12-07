@@ -11,6 +11,13 @@ test_dependency_declaration_guard.py —— jty-extensions 依赖声明防复发
     缺失 —— 按清单安装的部署容器里整个 jty-extensions 启动即
     ModuleNotFoundError。
 
+    20261207-2103 批次补充第二类失效形态：**框架隐式依赖**。starlette 解析
+    ``multipart/form-data`` 需要 ``python-multipart``，但它既不在 app 源码里
+    顶层 import（import 扫描不可见），也不在任何历史清单里 —— 缺它时
+    FastAPI 启动即报 "The python-multipart library must be installed to use
+    form parsing."。这类依赖必须用显式清单（:data:`IMPLICIT_RUNTIME_DEPS`）
+    管理，并断言其钉版在位。
+
 守卫口径（派单明示）：
     ``jty-extensions/app/**/*.py`` 的**无缩进顶层**第三方 import
     （非标准库 / 非相对导入 / 非 app 内部模块）⊆ requirements.txt 声明集
@@ -20,10 +27,10 @@ test_dependency_declaration_guard.py —— jty-extensions 依赖声明防复发
 口径边界（有意为之，登记于 attempt-2_assumptions.md）：
     * 只检查无缩进顶层 import：函数内延迟导入（pdf_pipeline/adapters.py 对
       pypdfium2 / docling / paddleocr 的延迟加载，源码注释明示"模块导入期
-      绝不触发"，红线 2 设计决策）不在模块 import 期运行时链上，其镜像依赖
-      声明属部署批次（jty-extensions/Dockerfile 尚未创建）；
-    * BASELINE_EXEMPT 豁免 1C 基线既有框架模块（fastapi / starlette /
-      uvicorn / yaml），版本钉版属部署批次决策。
+      绝不触发"，红线 2 设计决策）不在模块 import 期运行时链上；
+    * BASELINE_EXEMPT 已**收缩为空集**（20261207-2103 批次）：fastapi /
+      starlette / uvicorn / PyYAML 已随部署批次钉入 requirements.txt，
+      不再需要豁免；豁免表非空即意味着"有依赖没声明"，属失守信号。
 
 非空转自证（防"恒真断言"）：
     * 合成违例样本（import synthetic_undeclared_mod / from ... import）必须
@@ -65,27 +72,39 @@ MIN_APP_PY_FILES = 20
 MODULE_DIST_ALIASES: dict[str, str] = {
     "jwt": "PyJWT",    # core/auth.py JWT 验签：import jwt，发行名 PyJWT
     "yaml": "PyYAML",  # config/semantic_catalog.yaml 加载：import yaml，发行名 PyYAML
+    # starlette 的 multipart 解析后端在 PyPI 上的发行名是 python-multipart，
+    # 其 import 名为 multipart（starlette.formparsers 内部 `import multipart`）。
+    "multipart": "python-multipart",
 }
 
 # ---------------------------------------------------------------------------
-# 1C 基线既有框架模块豁免（每项必须带中文理由注释；严禁把 httpx 加入本表
-# ——它已随本批次钉入 requirements.txt，见 test_httpx_is_not_exempt）
+# 隐式运行时依赖显式清单（import 扫描**不可见**的框架依赖）。
+# 每项写明：发行名 / 钉版值 / 用途证据（文件:行号）/ 失效形态。
+# 断言其钉版在 requirements.txt 中——缺任一项即视为"隐式依赖未声明"。
 # ---------------------------------------------------------------------------
-BASELINE_EXEMPT: frozenset[str] = frozenset(
-    {
-        # FastAPI Web 框架：1C 基线既有（main.py / routers/* 顶层依赖），
-        # 版本钉版与部署镜像属部署批次决策（jty-extensions/Dockerfile 未创建）
-        "fastapi",
-        # FastAPI 底层 ASGI 框架（routers/* 显式顶层引用 starlette.datastructures），
-        # 随 fastapi 传递安装，钉版属部署批次
-        "starlette",
-        # ASGI 运行入口：由 compose 命令行 `uvicorn main:app` 启动，app 源码
-        # 不顶层 import；钉版属部署批次
-        "uvicorn",
-        # PyYAML（semantic_catalog.yaml / 技能清单加载）：1C 基线既有，钉版属部署批次
-        "yaml",
-    }
-)
+IMPLICIT_RUNTIME_DEPS: dict[str, dict[str, str]] = {
+    "python-multipart": {
+        "pinned": "python-multipart==0.0.30",
+        "usage_evidence": (
+            "jty-extensions/app/routers/admin_members.py:288 _multipart_form() 走 "
+            "`await request.form()`；starlette.formparsers 依赖 python-multipart "
+            "解析 multipart/form-data"
+        ),
+        "failure_mode": (
+            "缺包时 FastAPI 启动即抛 "
+            '"The python-multipart library must be installed to use form parsing."'
+        ),
+    },
+}
+
+# ---------------------------------------------------------------------------
+# 基线豁免表：**已收缩为空集**（20261207-2103 批次 · 契约 K12）。
+# 依据：fastapi / starlette / uvicorn / PyYAML 已全部钉入 requirements.txt
+#      （见 test_requirements_declares_pinned_runtime_dependencies）。
+# 纪律：任何新增豁免项都必须写明"为何无法声明"的中文理由；
+#       严禁把 httpx 加入本表——它已钉入 requirements.txt。
+# ---------------------------------------------------------------------------
+BASELINE_EXEMPT: frozenset[str] = frozenset()
 
 # requirements.txt 全文（含注释行）中的 name==version 记号（大小写不敏感）
 _REQ_TOKEN_RE = re.compile(
@@ -225,22 +244,64 @@ def _load_app_sources() -> dict[str, str]:
 class TestPinnedDeclarations:
     """requirements.txt 与 CI 安装清单必须钉版声明运行时依赖，严禁弱化。"""
 
+    #: 运行时依赖必需集合与钉版值（契约 K7）。值级断言：版本被顺手改动即失败。
+    #: 依据：派单 K7 必需集合 + 本机 Python 3.11 干净环境实测（见分支 B 日记）。
+    REQUIRED_RUNTIME_PINS: tuple[str, ...] = (
+        "fastapi==0.136.3",
+        "starlette==0.52.1",
+        "uvicorn==0.48.0",
+        "PyYAML==6.0.2",
+        "PyJWT==2.13.0",
+        "redis==5.0.0",
+        "sqlglot==30.35.0",
+        "httpx==0.28.1",
+        "python-multipart==0.0.30",
+        "pypdfium2==5.10.1",
+    )
+
     def test_requirements_declares_pinned_runtime_dependencies(self) -> None:
-        """四个运行时依赖必须以精确钉版行存在（值级断言，防止版本被顺手改动）。"""
+        """运行时依赖必须逐项以精确钉版行存在（值级断言，防止版本被顺手改动）。"""
         text = _load_requirements_text()
-        for pinned in (
-            "sqlglot==30.35.0",
-            "PyJWT==2.13.0",
-            "redis==5.0.0",
-            "httpx==0.28.1",
-        ):
+        for pinned in self.REQUIRED_RUNTIME_PINS:
             assert pinned in text, f"requirements.txt 缺少钉版声明: {pinned}"
         declared = parse_declared_dist_names(text)
-        for dist in ("sqlglot", "pyjwt", "redis", "httpx"):
+        for dist in (
+            "fastapi",
+            "starlette",
+            "uvicorn",
+            "pyyaml",
+            "pyjwt",
+            "redis",
+            "sqlglot",
+            "httpx",
+            "python-multipart",
+            "pypdfium2",
+        ):
             assert dist in declared, f"声明集（归一化）缺少发行名: {dist}"
 
-    def test_ci_install_command_includes_httpx_pinned(self) -> None:
-        """CI 安装行必须含 httpx==0.28.1（P1-1：缺失则推送后 CI pytest 收集即红）。"""
+    def test_requirements_has_no_range_specifier(self) -> None:
+        """防弱化：清单内严禁出现 >= / ~= / > / < 等范围写法与无版本行。"""
+        text = _load_requirements_text()
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            spec = line.split("#", 1)[0].strip()
+            assert spec, f"requirements.txt 存在空的有效行: {raw!r}"
+            assert "==" in spec, (
+                f"requirements.txt 存在非精确钉版行（必须是 Name==x.y.z）: {raw!r}"
+            )
+            for bad in (">=", "~=", "<=", ">", "<", "!="):
+                assert bad not in spec, (
+                    f"requirements.txt 存在范围/排除写法 {bad!r}: {raw!r}"
+                )
+
+    def test_ci_install_command_uses_single_source_requirements(self) -> None:
+        """CI 安装行必须引用单一真源 jty-extensions/requirements.txt（契约 K12）。
+
+        20261207-2103 批次口径变更：CI 不再另写一份依赖清单（防"CI 装一套、
+        镜像装另一套"的版本漂移），而是 `-r jty-extensions/requirements.txt`。
+        """
         text = _load_ci_workflow_text()
         install_lines = [
             line.strip()
@@ -249,17 +310,39 @@ class TestPinnedDeclarations:
         ]
         assert install_lines, "ci-security.yml 中找不到 pip install bandit 安装行"
         install_line = install_lines[0]
-        assert "httpx==0.28.1" in install_line, "CI 安装行缺少 httpx==0.28.1"
-        # 防弱化：既有钉版值不得被顺手改动
-        for pinned in (
-            "bandit==1.7.4",
-            "pbr",
-            "pytest",
-            "sqlglot==30.35.0",
-            "PyJWT==2.13.0",
-            "redis==5.0.0",
-        ):
+        assert "-r jty-extensions/requirements.txt" in install_line, (
+            "CI 安装行必须引用单一真源 jty-extensions/requirements.txt"
+        )
+        assert "bandit==1.7.4" in install_line, "CI 安装行缺少 bandit==1.7.4"
+        # 防弱化：门禁工具既有钉版值不得被顺手改动
+        for pinned in ("bandit==1.7.4", "pbr", "pytest"):
             assert pinned in install_line, f"CI 安装行缺少既有钉版值: {pinned}"
+        # 防弱化：CI 不得再出现第二份依赖清单（逐个运行时依赖名都不得内联）
+        for dist in ("sqlglot", "PyJWT", "redis", "httpx", "fastapi", "starlette"):
+            assert f"{dist}==" not in install_line, (
+                f"CI 安装行内联了 {dist} 的钉版值，违反单一真源口径"
+            )
+
+    def test_implicit_runtime_deps_are_pinned(self) -> None:
+        """隐式运行时依赖（import 扫描不可见）必须显式钉版在位。
+
+        证据链：用途证据（文件:行号）+ 钉版值 + 失效形态三项齐备，
+        缺任一项即视为该依赖"无人负责"，用例失败。
+        """
+        text = _load_requirements_text()
+        declared = parse_declared_dist_names(text)
+        assert IMPLICIT_RUNTIME_DEPS, "隐式依赖清单不得为空（清空即失去守护）"
+        for dist, meta in IMPLICIT_RUNTIME_DEPS.items():
+            assert meta.get("pinned"), f"{dist} 缺少钉版值登记"
+            assert meta["pinned"] in text, (
+                f"隐式依赖 {dist} 的钉版行不在 requirements.txt: {meta['pinned']}"
+            )
+            assert meta.get("usage_evidence"), f"{dist} 缺少用途证据（文件:行号）"
+            assert meta.get("failure_mode"), f"{dist} 缺少失效形态说明"
+            normalized = _normalize_dist_name(dist)
+            assert normalized in declared, (
+                f"隐式依赖 {dist} 未出现在声明集（归一化）"
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -281,13 +364,15 @@ class TestDetectionLogicSelfProof:
         assert "synthetic_undeclared_pkg" in joined
 
     def test_synthetic_declared_and_exempt_shapes_pass(self) -> None:
-        """合法形态零误报：已声明（含别名映射）、标准库、相对导入、延迟导入、豁免表。"""
+        """合法形态零误报：已声明（含别名映射）、标准库、相对导入、延迟导入。"""
         synthetic_sources = {
             "synthetic/sample_c.py": (
                 "import httpx\n"                       # 已钉版声明
                 "from jwt import encode\n"             # 别名映射 jwt→PyJWT
                 "import sqlglot\n"                     # 已钉版声明
-                "import fastapi\n"                     # BASELINE_EXEMPT 豁免
+                "import fastapi\n"                     # 已钉版声明（不再靠豁免）
+                "from yaml import safe_load\n"         # 别名映射 yaml→PyYAML
+                "import multipart\n"                   # 别名映射 multipart→python-multipart
                 "from collections.abc import Mapping\n"  # 标准库
                 "from urllib.parse import urlsplit\n"    # 标准库包路径
                 "from __future__ import annotations\n"   # 标准库（__future__）
@@ -296,6 +381,17 @@ class TestDetectionLogicSelfProof:
             ),
         }
         assert find_undeclared_imports(synthetic_sources) == []
+
+    def test_baseline_exempt_set_is_empty(self) -> None:
+        """豁免表必须为空集（部署批次已把框架依赖全部钉版声明）。
+
+        豁免表非空 = "有依赖没声明"的合法化口子，属失守信号：新增豁免项
+        必须先证明"无法声明"，而不是"懒得声明"。
+        """
+        assert BASELINE_EXEMPT == frozenset(), (
+            f"BASELINE_EXEMPT 应为空集，实得: {sorted(BASELINE_EXEMPT)}；"
+            "框架依赖已全部钉入 requirements.txt，新增豁免须写明无法声明的理由"
+        )
 
     def test_exempt_set_is_not_a_loophole_for_httpx(self) -> None:
         """防弱化：httpx 严禁移入豁免表；豁免集与声明集不得重叠（出现重叠即失守）。"""
