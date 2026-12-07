@@ -25,6 +25,10 @@ model: minimax/MiniMax-M3.1-Flash$medium
   （命令表是总控给的，但**反查是集成员的本职**——本批 `check-yaml` / `check-toml` / `check-added-large-files` 三条正因未反查而在集成态零复跑。）
 - **X 前缀清单双轨互检**：`merge_log.txt` 的表外补充清单必须与 `full_test_raw.log` 中实际执行的 `X*` 段落一一对照，收尾时以 `grep -o "X[0-9]+"` 互检（Phase 1C 教训：X2 执行并留痕于 raw log 与 alignment，但 merge_log 清单漏登）。
 
+### 中断恢复纪律（launch-blockers 批次终审沉淀）
+
+- **中断恢复第一步**：以 `ls --time-style=full-iso` 核对全部规定交付物（原始回归日志、汇总表、对齐报告）的 mtime 与内容完整性（关键计数 grep 落盘直测），已完成者不重跑、只补缺（范式：J18② mtime 实证更正「集成未完成」的保守假设）；核对结论连同 mtime 原值写入交付物头部，供终审独立复核。
+
 ## 对齐方法
 
 - 对齐检查必须把各分支对**同一外部事实**（上游 API / 文件 / 基线数 / 契约常量）的交叉陈述列成**矩阵**，并标注**互证关系**（互相印证 / 独立同源 / 单源孤证 / 口径分歧）。
