@@ -45,6 +45,15 @@ tags = ["jty", "shudao", "bisheng", "secret", "phase0"]
 #     正则 ^bisheng/ 精确锚定该目录（不外溢仓库其他路径，反向实证见派单 D5-c）；
 #     路径分隔符形态经 gitleaks v8.30.1 实测：dir 模式下命中路径报告为正斜杠
 #     （bisheng/canary/...），故 ^bisheng/ 形态成立（1D D5-a/b 正反对照）。
+#   - _branch_products/：流程产物目录（分支 worktree 内的日记/假设清单/diff 快照/
+#     自测日志），已被 .gitignore（.gitignore:7）排除、永不入库，属与 ^\.workflow/
+#     同类的流程元数据，其内命中不作为本仓源码密钥（attempt-1 的 diff 快照把
+#     tests/fixtures/synthetic_* 夹具新增行复制进产物区，曾致 dir 扫描 4 处命中）。
+#     批次 20261207-2103-launch-blockers 裁决 J9/J11；门禁豁免类变更，
+#     提请评审员与用户知悉。
+#     配套防线：scripts/assert_deploy_contract.py 的 FILE 分区 FILE-TRACKED-PRODUCTS
+#     守卫断言 git 跟踪清单中不得出现 _branch_products/ 路径，防止该豁免被用于
+#     掩盖已跟踪内容（正例/反例/canary 见 tests/test_deploy_contract.py）。
 # ---------------------------------------------------------------------------
 [allowlist]
 description = "纯占位符示例文件、脱敏合成测试数据、.workflow 流程元数据与 bisheng/ 上游只读基座（CLAUDE.md 红线 7）"
@@ -53,4 +62,5 @@ paths = [
   '''(^|/)tests/fixtures/synthetic_''',
   '''^\.workflow/''',
   '''^bisheng/''',
+  '''(^|/)_branch_products/''',
 ]

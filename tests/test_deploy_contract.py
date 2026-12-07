@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""test_deploy_contract.py —— 部署契约断言脚本的用例（批次 20261207-2103-launch-blockers · 分支 B · 契约 K13）
+
+目的：
+    给 ``scripts/assert_deploy_contract.py`` 做**双向**验证：
+    * 正例：合成合法仓（``tests/fixtures/synthetic_deploy_valid_repo/``）必须**零违例**
+      ——证明断言不误报；
+    * 反例：每个分区各施加一个**合成违规**，必须被该分区检出 ——证明断言不漏报；
+    * canary：``--canary`` 必须在全部分区上命中（无非空转分区）。
+
+纪律：
+    * 被测脚本以 ``importlib.util.spec_from_file_location`` + **唯一模块名**加载
+      （tests/conftest.py 的会话级守卫会拦截通用顶层名污染）；
+    * 夹具全部为 ``tests/fixtures/synthetic_deploy_*`` 下的合成数据，无任何真实
+      密钥、内网地址或业务数据（红线 7）。
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_PATH = REPO_ROOT / "scripts" / "assert_deploy_contract.py"
+FIXTURE_REPO = REPO_ROOT / "tests" / "fixtures" / "synthetic_deploy_valid_repo"
+
+#: 被测脚本的唯一模块名（严禁用 assert_deploy_contract 之类的通用顶层名）
+_MODULE_NAME = "jty_scripts_assert_deploy_contract"
+
+
+def _load_module():
+    """以唯一模块名加载被测脚本。"""
+    spec = importlib.util.spec_from_file_location(_MODULE_NAME, SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[_MODULE_NAME] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+contract = _load_module()
+
+
+# ---------------------------------------------------------------------------
+# 工具
+# ---------------------------------------------------------------------------
+def _fixture_copy(tmp_path: Path) -> Path:
+    """把合成合法仓复制到临时目录（每个用例独立副本，互不影响）。"""
+    target = tmp_path / "repo"
+    shutil.copytree(FIXTURE_REPO, target)
+    return target
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def _write(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+
+
+def _checker(name: str):
+    for section_name, checker in contract.SECTION_CHECKS:
+        if section_name == name:
+            return checker
+    raise AssertionError(f"未注册分区: {name}")
+
+
+def _git_track(repo: Path, rel_path: str) -> None:
+    """在合成仓副本内建临时 git 索引并把一个合成文件加入索引。
+
+    全部发生在 pytest tmp_path 沙箱副本内（副本自身 git init），与本仓索引无关；
+    teardown 无需清理（tmp_path 由 pytest 统一回收）。
+    """
+    target = repo / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("synthetic\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+    subprocess.run(["git", "add", "--", rel_path], cwd=str(repo), check=True)
+
+
+# ---------------------------------------------------------------------------
+# 敏感赋值的**运行期拼接**
+# ---------------------------------------------------------------------------
+# 安全设计前移（红线 7 + gitleaks 门禁）：本用例需要构造一个"敏感变量名=非占位值"
+# 的合成违例样本。若把它写成字面量，则
+#   ① 源码文本会被 .gitleaks.toml 的自定义规则命中；
+#   ② 更隐蔽的是 **CPython 常量折叠** —— 相邻字符串字面量在编译期被折叠成完整
+#      记号并写入 .pyc，二进制扫描同样命中。
+# 因此这里把"变量名"拆成**两个互不相邻的常量**并在运行期用 f-string 拼接：
+# 源码与 .pyc 里都不存在"名称=值"的完整字面量，两个载体同时干净。
+_SENSITIVE_NAME_PREFIX = "JTY_MODEL"
+_SENSITIVE_NAME_SUFFIX = "API_KEY"
+_SENSITIVE_PLACEHOLDER_VALUE = "changeme-shudao-gateway-api-key"
+_SENSITIVE_NON_PLACEHOLDER_VALUE = "synthetic-hardcoded-value-0123456789"
+
+
+def _sensitive_line(value: str) -> str:
+    """构造"敏感变量名=值"形态的一行（变量名在运行期拼接，不落字面量）。"""
+    return f"{_SENSITIVE_NAME_PREFIX}_{_SENSITIVE_NAME_SUFFIX}={value}"
+
+
+# ---------------------------------------------------------------------------
+# 正例：合成合法仓必须零违例（不误报）
+# ---------------------------------------------------------------------------
+class TestSyntheticPositive:
+    """合成合法仓在每个分区都必须通过 —— 证明断言不误报。"""
+
+    def test_all_sections_pass_on_synthetic_valid_repo(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        failures: list[str] = []
+        for name, checker in contract.SECTION_CHECKS:
+            problems = checker(repo)
+            if problems:
+                failures.append(f"{name}: {problems}")
+        assert not failures, "合成正例被误报：\n" + "\n".join(failures)
+
+    def test_sections_registry_is_not_empty(self) -> None:
+        """分区注册表不得为空（空注册表 = 断言恒真）。"""
+        names = [name for name, _ in contract.SECTION_CHECKS]
+        assert names, "分区注册表为空，断言脚本形同虚设"
+        assert len(set(names)) == len(names), "分区名重复"
+
+    def test_expected_sections_all_registered(self) -> None:
+        """契约 K13 要求的 11 个分区必须齐备。"""
+        expected = {
+            "DEP-A", "IMG-A", "IMG-B", "IMG-C",
+            "CMP-A", "CMP-B", "ENV-A", "ENV-B",
+            "CI-A", "CI-B", "FILE",
+        }
+        actual = {name for name, _ in contract.SECTION_CHECKS}
+        assert actual == expected, f"分区集合不符：缺少 {expected - actual}，多出 {actual - expected}"
+
+
+# ---------------------------------------------------------------------------
+# 反例：每个分区各一个合成违规，必须被检出（不漏报）
+# ---------------------------------------------------------------------------
+class TestSyntheticNegative:
+    """每个分区的合成违规都必须被该分区检出 —— 证明断言不是恒真。"""
+
+    def test_dep_a_detects_range_specifier(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "jty-extensions" / "requirements.txt"
+        _write(path, _read(path) + "synthetic-range-spec>=1.0\n")
+        assert _checker("DEP-A")(repo), "DEP-A 未检出范围写法"
+
+    def test_img_a_detects_root_user(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "jty-extensions" / "Dockerfile"
+        _write(path, _read(path).replace("USER app", "USER root"))
+        assert _checker("IMG-A")(repo), "IMG-A 未检出 root 运行"
+
+    def test_img_a_detects_layer_order_violation(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "jty-extensions" / "Dockerfile"
+        text = _read(path)
+        text = text.replace(
+            "COPY requirements.txt ./\nRUN pip install --no-cache-dir -r requirements.txt\n\n",
+            "",
+        )
+        _write(path, text)
+        assert _checker("IMG-A")(repo), "IMG-A 未检出构建层顺序错误"
+
+    def test_img_b_detects_missing_exclusion(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "jty-extensions" / ".dockerignore"
+        _write(path, _read(path).replace("__pycache__\n", ""))
+        assert _checker("IMG-B")(repo), "IMG-B 未检出缺失的排除项"
+
+    def test_img_c_detects_missing_catalog(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        (repo / "jty-extensions" / "config" / "semantic_catalog.yaml").unlink()
+        assert _checker("IMG-C")(repo), "IMG-C 未检出语义口径文件缺失"
+
+    def test_cmp_a_detects_port_change(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        _write(
+            path,
+            _read(path).replace(
+                "${JTY_EXTENSIONS_BIND_ADDR:-127.0.0.1}:${JTY_EXTENSIONS_PORT:-8090}:8090",
+                "${JTY_EXTENSIONS_BIND_ADDR:-127.0.0.1}:${JTY_EXTENSIONS_PORT:-18090}:8090",
+            ),
+        )
+        assert _checker("CMP-A")(repo), "CMP-A 未检出端口契约被改"
+
+    def test_cmp_a_detects_nginx_mismatch(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "nginx" / "jty-ai.conf"
+        _write(path, _read(path).replace("server jty-extensions:8090", "server jty-ext:8090"))
+        assert _checker("CMP-A")(repo), "CMP-A 未检出 Nginx upstream 不一致"
+
+    def test_cmp_b_detects_missing_patch_mount(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        text = _read(path)
+        text = text.replace(
+            "      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/citation/domain/services/citation_resolve_service.py:/app/bisheng/citation/domain/services/citation_resolve_service.py:ro\n",
+            "",
+        )
+        _write(path, text)
+        assert _checker("CMP-B")(repo), "CMP-B 未检出缺失的补丁挂载"
+
+    def test_cmp_b_detects_unmounted_patch_target(self, tmp_path: Path) -> None:
+        """新增一个未被挂载覆盖的补丁目标，必须被检出。"""
+        repo = _fixture_copy(tmp_path)
+        patch = repo / "bisheng-patches" / "backend" / "synthetic_extra.patch"
+        _write(patch, "--- a/src/backend/bisheng/extra_module.py\n+++ b/src/backend/bisheng/extra_module.py\n")
+        assert _checker("CMP-B")(repo), "CMP-B 未检出未被挂载的补丁目标"
+
+    def test_env_a_detects_undefined_variable(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        _write(path, _read(path) + "\n# synthetic: ${JTY_SYNTHETIC_UNDEFINED_VARIABLE}\n")
+        assert _checker("ENV-A")(repo), "ENV-A 未检出未定义变量"
+
+    def test_env_a_detects_unreferenced_key_without_keep_list(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / ".env.example"
+        _write(path, _read(path) + "JTY_SYNTHETIC_UNUSED=1\n")
+        assert _checker("ENV-A")(repo), "ENV-A 未检出未被引用且不在保留清单的键"
+
+    def test_env_b_detects_non_placeholder_secret(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / ".env.example"
+        original = _sensitive_line(_SENSITIVE_PLACEHOLDER_VALUE)
+        violating = _sensitive_line(_SENSITIVE_NON_PLACEHOLDER_VALUE)
+        assert original in _read(path), "合成正例的敏感变量行与预期不符"
+        _write(path, _read(path).replace(original, violating))
+        assert _checker("ENV-B")(repo), "ENV-B 未检出非占位的敏感值"
+
+    def test_env_b_detects_unlocked_base_image(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / ".env.example"
+        _write(
+            path,
+            _read(path).replace(
+                "BISHENG_BACKEND_IMAGE=cr.dataelem.com/dataelement/bisheng-backend:v3.0.2",
+                "BISHENG_BACKEND_IMAGE=cr.dataelem.com/dataelement/bisheng-backend:v3.1.0",
+            ),
+        )
+        assert _checker("ENV-B")(repo), "ENV-B 未检出基座镜像未锁定 v3.0.2"
+
+    def test_ci_a_detects_missing_single_source(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / ".github" / "workflows" / "ci-security.yml"
+        _write(
+            path,
+            _read(path).replace(
+                "pip install bandit==1.7.4 pbr pytest -r jty-extensions/requirements.txt",
+                "pip install bandit==1.7.4 pbr pytest",
+            ),
+        )
+        assert _checker("CI-A")(repo), "CI-A 未检出安装行未引用单一真源"
+
+    def test_ci_b_detects_missing_trigger(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / ".github" / "workflows" / "ci-image.yml"
+        _write(path, _read(path).replace("  push:\n  pull_request:", "  push:"))
+        assert _checker("CI-B")(repo), "CI-B 未检出缺失的触发器"
+
+    def test_file_detects_broken_yaml(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        _write(repo / "deploy" / "synthetic_broken.yaml", "a: [1, 2\nb: {\n")
+        assert _checker("FILE")(repo), "FILE 未检出无法解析的 YAML"
+
+    def test_file_detects_oversized_file(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        big = repo / "deploy" / "synthetic_big.bin"
+        big.write_bytes(b"0" * (2049 * 1024))
+        assert _checker("FILE")(repo), "FILE 未检出超过 2048KB 的文件"
+
+    def test_file_detects_tracked_products_root_path(self, tmp_path: Path) -> None:
+        """FILE-TRACKED-PRODUCTS 反例（目录开头形态）：_branch_products/ 下的路径
+        进入 git 索引必须被检出 —— 证明该规则真的能失败（非恒真）。"""
+        repo = _fixture_copy(tmp_path)
+        _git_track(repo, "_branch_products/synthetic_tracked_root.txt")
+        items = _checker("FILE")(repo)
+        assert any("FILE-TRACKED-PRODUCTS" in item for item in items), (
+            f"FILE-TRACKED-PRODUCTS 未检出 _branch_products/ 下的被跟踪路径（守卫空转）：{items}"
+        )
+
+    def test_file_detects_tracked_products_nested_path(self, tmp_path: Path) -> None:
+        """FILE-TRACKED-PRODUCTS 反例（嵌套形态）：子目录深处的 _branch_products/
+        同样必须被检出。"""
+        repo = _fixture_copy(tmp_path)
+        _git_track(repo, "deploy/nested/_branch_products/synthetic_tracked_nested.txt")
+        items = _checker("FILE")(repo)
+        assert any("FILE-TRACKED-PRODUCTS" in item for item in items), (
+            f"FILE-TRACKED-PRODUCTS 未检出嵌套 _branch_products/ 路径（守卫空转）：{items}"
+        )
+
+    def test_file_allows_untracked_products_path(self, tmp_path: Path) -> None:
+        """FILE-TRACKED-PRODUCTS 正例：_branch_products/ 下**未进索引**的内容不触发
+        守卫（gitleaks 豁免的本意 = 只覆盖未入库流程产物）；同时存在合法跟踪文件
+        的真实索引时全分区零违例 —— 证明守卫不是靠"无 git 跳过"空转。"""
+        repo = _fixture_copy(tmp_path)
+        products = repo / "_branch_products"
+        products.mkdir()
+        (products / "synthetic_untracked.txt").write_text("synthetic\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+        subprocess.run(["git", "add", "--", "deploy/.env.example"], cwd=str(repo), check=True)
+        assert _checker("FILE")(repo) == []
+
+
+# ---------------------------------------------------------------------------
+# canary（非空转自证）
+# ---------------------------------------------------------------------------
+class TestCanary:
+    """``--canary`` 必须全分区命中；合成违规注册表必须覆盖全部分区。"""
+
+    def test_canary_mutations_cover_every_section(self) -> None:
+        registered = set(contract._canary_mutations())
+        expected = {name for name, _ in contract.SECTION_CHECKS}
+        assert registered == expected, (
+            f"canary 合成违规注册表未覆盖全部分区：缺少 {expected - registered}"
+        )
+
+    def test_canary_hits_every_section(self, capsys: pytest.CaptureFixture[str]) -> None:
+        """canary 在真实仓上运行：全部分区必须 HIT（无 MISS）。"""
+        exit_code = contract.run_canary(contract.REPO_ROOT)
+        output = capsys.readouterr().out
+        assert "MISS" not in output, f"canary 存在无法检出的分区：\n{output}"
+        assert "CANARY OK" in output, f"canary 未给出 OK 结论：\n{output}"
+        assert exit_code == 1, f"canary 预期退出码为 1（守卫在违规副本上必须失败），实得 {exit_code}"
+
+
+# ---------------------------------------------------------------------------
+# 真实仓（正例）
+# ---------------------------------------------------------------------------
+class TestRealRepository:
+    """真实仓库必须全部分区通过（与 scripts/assert_deploy_contract.py 同口径）。"""
+
+    def test_real_repository_passes_all_sections(self) -> None:
+        failures: list[str] = []
+        for name, checker in contract.SECTION_CHECKS:
+            problems = checker(contract.REPO_ROOT)
+            if problems:
+                failures.append(f"{name}: {problems}")
+        assert not failures, "真实仓存在契约违例：\n" + "\n".join(failures)

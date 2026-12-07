@@ -1,0 +1,49 @@
+# 合成夹具：镜像构建与冒烟工作流（正例）
+name: ci-image
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  image-gate:
+    name: 镜像构建与冒烟
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+      - name: 构建 jty-extensions 镜像
+        run: docker build -t jty-extensions:ci ./jty-extensions
+      - name: Fail-Closed 负向验证
+        run: |
+          set +e
+          docker run --rm jty-extensions:ci
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            echo "契约破裂"
+            exit 1
+          fi
+      - name: 冒烟验证
+        run: |
+          set -euo pipefail
+          export JTY_MODEL_UPSTREAM_BASE_URL="https://example.invalid/v1"
+          export JTY_MODEL_API_KEY="$(python -c 'import secrets;print(secrets.token_hex(24))')"
+          export JTY_MODEL_UPSTREAM_PROFILE=responses
+          docker run -d --rm --name jty-ext-ci -p 127.0.0.1:18090:8090 \
+            -e JTY_MODEL_UPSTREAM_BASE_URL \
+            -e JTY_MODEL_API_KEY \
+            -e JTY_MODEL_UPSTREAM_PROFILE \
+            jty-extensions:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18090/healthz > /tmp/jty_healthz.json; then
+              break
+            fi
+            sleep 1
+          done
+          grep -q '"status":"ok"' /tmp/jty_healthz.json
+          docker logs jty-ext-ci
+          docker stop jty-ext-ci

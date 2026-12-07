@@ -9,8 +9,10 @@
 #   2. 主仓根目录需存在官方 v3.0.2 源码 clone（backend/worker/frontend 挂载的
 #      config.yaml、entrypoint.sh、nginx 配置取自该目录）：
 #      git clone -b v3.0.2 --depth 1 https://github.com/dataelement/bisheng.git bisheng
-#   3. 启动：docker compose -f deploy/docker-compose.jty.yml up -d
-#      jty-extensions 默认不启动，后续批次自建镜像后加 --profile jty-extensions 启用
+#   3. 启动前先落补丁（基座源码本地打补丁，避免改上游 clone 的动作散落）：
+#      python scripts/bisheng_patches.py apply --clone bisheng
+#   4. 启动：docker compose -f deploy/docker-compose.jty.yml up -d
+#      jty-extensions 默认不启动，加 --profile jty-extensions 启用
 #
 # 三 CVE 防护落点（Phase 0 要求 100% 阻断）：
 #   CVE-2026-130840（硬编码 JWT 密钥）→ v3.0.2 已废除代码内默认密钥（官方 config.yaml
@@ -18,7 +20,8 @@
 #     本编排叠加 BISHENG_JWT_SECRET 64 位高熵注入（config.yaml 以 jwt_secret: !env 引用）。
 #   CVE-2026-135211（workflow 未鉴权 RCE）→ 后端注入 JTY_DISABLE_WEB_BUILTIN_SKILLS=true
 #     （禁 Web 端内置技能播种）；Nginx 403(40301) 拦截层由 nginx/jty-ai.conf 批次落地。
-#   CVE-2026-111363（file_bbox IDOR）→ bisheng-patches/ 补丁批次落地，Phase 0 记账跟踪。
+#   CVE-2026-111363（file_bbox IDOR）→ 补丁 + 挂载至 /app/bisheng/…；上线前核验
+#     python scripts/bisheng_patches.py verify --clone bisheng
 # ============================================================================
 
 name: jty-ai
@@ -245,6 +248,14 @@ services:
     volumes:
       - ${BISHENG_DOCKER_DIR:-../bisheng/docker}/bisheng/config/config.yaml:/app/bisheng/config.yaml:ro
       - ${BISHENG_DOCKER_DIR:-../bisheng/docker}/bisheng/entrypoint.sh:/app/entrypoint.sh:ro
+      # ── 基座补丁挂载（只读，文件级；红线 1：不魔改上游核心代码，改动收敛 bisheng-patches/）──
+      # 宿主路径由 BISHENG_SRC_DIR 指定（默认 ../bisheng/src/backend，即官方 v3.0.2 源码 clone
+      # 的 src/backend 目录）；容器内路径固定 /app/bisheng/…（上游 Dockerfile：WORKDIR /app +
+      # COPY ./ ./，故 src/backend/bisheng → /app/bisheng）。启动前须先执行
+      # `python scripts/bisheng_patches.py apply --clone bisheng` 落地补丁。
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/main.py:/app/bisheng/main.py:ro
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/knowledge/domain/services/knowledge_service.py:/app/bisheng/knowledge/domain/services/knowledge_service.py:ro
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/citation/domain/services/citation_resolve_service.py:/app/bisheng/citation/domain/services/citation_resolve_service.py:ro
       - bisheng_data:/app/data
     security_opt:
       - seccomp:unconfined
@@ -292,6 +303,14 @@ services:
     volumes:
       - ${BISHENG_DOCKER_DIR:-../bisheng/docker}/bisheng/config/config.yaml:/app/bisheng/config.yaml:ro
       - ${BISHENG_DOCKER_DIR:-../bisheng/docker}/bisheng/entrypoint.sh:/app/entrypoint.sh:ro
+      # ── 基座补丁挂载（只读，文件级；红线 1：不魔改上游核心代码，改动收敛 bisheng-patches/）──
+      # 宿主路径由 BISHENG_SRC_DIR 指定（默认 ../bisheng/src/backend，即官方 v3.0.2 源码 clone
+      # 的 src/backend 目录）；容器内路径固定 /app/bisheng/…（上游 Dockerfile：WORKDIR /app +
+      # COPY ./ ./，故 src/backend/bisheng → /app/bisheng）。启动前须先执行
+      # `python scripts/bisheng_patches.py apply --clone bisheng` 落地补丁。
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/main.py:/app/bisheng/main.py:ro
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/knowledge/domain/services/knowledge_service.py:/app/bisheng/knowledge/domain/services/knowledge_service.py:ro
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/citation/domain/services/citation_resolve_service.py:/app/bisheng/citation/domain/services/citation_resolve_service.py:ro
       - bisheng_data:/app/data
     security_opt:
       - seccomp:unconfined
@@ -322,17 +341,49 @@ services:
       - bisheng-backend
     restart: unless-stopped
 
-  # ── jty-extensions（自研 FastAPI 扩展服务：Phase 0 仅 profile 占位）───────
-  # 端口契约 8090；镜像由后续批次自建（jty-extensions/Dockerfile），Phase 0 不启动。
+  # ── jty-extensions（自研 FastAPI 扩展服务：模型代理/问数门禁/审计聚合）───────
+  # 端口契约 8090（deploy/nginx/jty-ai.conf:19 upstream jty_extensions → jty-extensions:8090）。
+  # 镜像由本仓 jty-extensions/Dockerfile 自建（K8），依赖单一真源为
+  # jty-extensions/requirements.txt（K7）；部署机无需预拉取镜像，compose 直接构建。
   # 启用方式：docker compose -f deploy/docker-compose.jty.yml --profile jty-extensions up -d
   jty-extensions:
     profiles: ["jty-extensions"]
-    image: ${JTY_EXTENSIONS_IMAGE:-jty-extensions:0.0.0-placeholder}
+    build:
+      context: ${JTY_EXTENSIONS_BUILD_CONTEXT:-../jty-extensions}
+      dockerfile: Dockerfile
+    image: ${JTY_EXTENSIONS_IMAGE:-jty-extensions:local}
     container_name: jty-extensions
+    init: true
     ports:
-      - "${JTY_EXTENSIONS_PORT:-8090}:8090"
+      # 默认只绑本机回环（红线 7：不对外网暴露无鉴权面；外部入口统一走 Nginx 同域）
+      - "${JTY_EXTENSIONS_BIND_ADDR:-127.0.0.1}:${JTY_EXTENSIONS_PORT:-8090}:8090"
     environment:
       TZ: Asia/Shanghai
+      # ── 模型代理（红线 8：只注入既有 JTY_MODEL_* 配置，不改代理逻辑）──
+      JTY_MODEL_UPSTREAM_BASE_URL: "${JTY_MODEL_UPSTREAM_BASE_URL:?请在 deploy/.env 设置 JTY_MODEL_UPSTREAM_BASE_URL（上游基址，如 https://host/v1）}"
+      JTY_MODEL_API_KEY: "${JTY_MODEL_API_KEY:?请在 deploy/.env 设置 JTY_MODEL_API_KEY（上游密钥，仅驻容器内存）}"
+      JTY_MODEL_UPSTREAM_PROFILE: ${JTY_MODEL_UPSTREAM_PROFILE:-responses}
+      JTY_MODEL_TIMEOUT_SECONDS: ${JTY_MODEL_TIMEOUT_SECONDS:-60}
+      # ── 登录态（与基座后端同源；红线 7：缺失即启动失败，jty-extensions 侧 Fail-Closed）──
+      BISHENG_JWT_SECRET: "${BISHENG_JWT_SECRET:?请在 deploy/.env 注入 64 位高熵 BISHENG_JWT_SECRET}"
       BISHENG_JWT_ALG: ${BISHENG_JWT_ALG:-HS256}
+      # ── 成员管理后端代理（可空；未配置时成员接口 Fail-Closed 返回 503）──
+      JTY_MEMBER_BACKEND_BASE_URL: ${JTY_MEMBER_BACKEND_BASE_URL:-}
+      JTY_MEMBER_BACKEND_TOKEN: ${JTY_MEMBER_BACKEND_TOKEN:-}
+      # ── 红线 3 第 ③ 层：禁 Web 端内置技能播种（容器内同样保持封堵）──
       JTY_DISABLE_WEB_BUILTIN_SKILLS: ${JTY_DISABLE_WEB_BUILTIN_SKILLS:-true}
+    healthcheck:
+      # 镜像内无 curl，故用 python 标准库 urllib 探 /healthz（app/main.py:186）
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=5).read()"]
+      start_period: 20s
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    depends_on:
+      bisheng-backend:
+        condition: service_started
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

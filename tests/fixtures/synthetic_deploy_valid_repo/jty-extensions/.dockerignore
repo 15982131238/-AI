@@ -1,0 +1,7 @@
+# 合成夹具：构建上下文排除清单（正例）
+.env
+__pycache__
+*.pyc
+.pytest_cache
+_branch_products
+.git
