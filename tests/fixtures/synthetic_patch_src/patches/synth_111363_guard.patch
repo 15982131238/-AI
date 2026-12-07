@@ -1,0 +1,18 @@
+diff --git a/src/backend/bisheng/knowledge/domain/services/knowledge_service.py b/src/backend/bisheng/knowledge/domain/services/knowledge_service.py
+index e79bfaa..493d552 100644
+--- a/src/backend/bisheng/knowledge/domain/services/knowledge_service.py
++++ b/src/backend/bisheng/knowledge/domain/services/knowledge_service.py
+@@ -10,6 +10,13 @@ class KnowledgeService:
+ 
+     @classmethod
+     def get_file_bbox(cls, request, login_user, file_id):
++        # SYNTHETIC ownership guard (patched): reject unauthorized reads
++        cls.permission_service.ensure_knowledge_read_sync(login_user, file_id)
++        return cls.get_file_bbox_unchecked(file_id)
++
++    @classmethod
++    def get_file_bbox_unchecked(cls, file_id):
++        """SYNTHETIC internal fetch without auth (mirrors the real patch shape)."""
+         file_info = KnowledgeFileDao.select_list([file_id])
+         record = file_info[0]
+         if not record.bbox_object_name:
