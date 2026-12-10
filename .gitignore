@@ -21,6 +21,10 @@ bisheng/
 data/
 backups/
 
+# ---- 本机冒烟模拟环境产物（自签证书、模拟数据；仅本机使用）----
+# 注意：.workflow/ 已在上方整体排除，此行用于 worktree 等其它检出形态下的同名目录
+local_sim/
+
 # ---- Python ----
 __pycache__/
 *.py[cod]
