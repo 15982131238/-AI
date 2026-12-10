@@ -1,0 +1,72 @@
+# =============================================================================
+# 基座补丁门禁 CI（批次 20261207-2103-launch-blockers · 分支 A · K6）
+# 依据：CLAUDE.md 第 2 节红线 1（锁定 BISHENG v3.0.2 = commit 81071da；
+#       上游核心代码不魔改，微调收敛 bisheng-patches/；上线前核验三 CVE）
+# 职责：每次 push / PR 自动验证——
+#   1. 基座 clone 锁定 v3.0.2（HEAD 必须 81071da 前缀）；
+#   2. bisheng-patches/backend/*.patch 全部可干净应用或已应用（幂等）+ 补丁卫生；
+#   3. 补丁态临时副本通过语法检查 + 三 CVE 核验（3/3）+ 全树不变量；
+#   4. CVE-2026-111363 行为级测试（T1~T8）与补丁工具单元测试全绿。
+# 说明：本工作流无法在本机执行（无 GitHub Actions 运行环境），已做 YAML 解析
+#       与结构校验（步骤顺序、锁定 rev、退出码传递），首个真实验证点为合流后
+#       首次 push 触发的 Actions 运行。
+# =============================================================================
+
+name: ci-base-patch
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  base-patch-gate:
+    name: 基座补丁门禁（锁定 81071da + CVE 核验 + 行为级测试）
+    runs-on: ubuntu-latest
+    steps:
+      # 1. 检出本仓（补丁、工具、测试与工作流自身）
+      - name: 检出仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      # 2. Python 3.11（与工具 ast.parse feature_version=(3,11) 及宪法第 5 节一致）
+      - name: 安装 Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # 3. 仅 pytest（工具与核验脚本均为纯标准库，无第三方依赖）
+      - name: 安装 pytest
+        run: python -m pip install --upgrade pip && pip install pytest
+
+      # 4. 拉取上游基座（锁定 tag v3.0.2；CLAUDE.md 第 1 节获取命令同源）
+      - name: 拉取 BISHENG v3.0.2 基座
+        run: git clone -b v3.0.2 --depth 1 https://github.com/dataelement/bisheng.git bisheng
+
+      # 5. 基座锁定校验：HEAD 必须以 81071da 开头（红线 1；不符即拒绝打补丁）
+      - name: 校验基座 HEAD 锁定值（81071da 前缀）
+        run: |
+          head_sha=$(git -C bisheng rev-parse HEAD)
+          echo "基座 HEAD=$head_sha"
+          case "$head_sha" in
+            81071da*) ;;
+            *) echo "::error::基座 HEAD 非 81071da 前缀，拒绝进入补丁门禁: $head_sha"; exit 1;;
+          esac
+
+      # 6. 补丁门禁 check：全部补丁可干净应用（或已应用幂等）+ CRLF/UTF-8 卫生
+      - name: 补丁门禁 check（可应用性 + 补丁卫生）
+        run: python scripts/bisheng_patches.py check --clone bisheng
+
+      # 7. 补丁门禁 verify：补丁态临时副本语法 + 三 CVE 核验（必须 3/3）+ 全树不变量
+      - name: 补丁门禁 verify（CVE 必须 3/3）
+        run: python scripts/bisheng_patches.py verify --clone bisheng
+
+      # 8. 行为级与工具单元测试（K5 + K5b；CI 无本地基座 clone，用步骤 4 拉取的 bisheng）
+      - name: CVE-111363 行为级测试与补丁工具测试
+        env:
+          JTY_BISHENG_CLONE: bisheng
+          PYTHONUTF8: "1"
+        run: pytest tests/test_cve111363_patch_behavior.py tests/test_bisheng_patches.py -q

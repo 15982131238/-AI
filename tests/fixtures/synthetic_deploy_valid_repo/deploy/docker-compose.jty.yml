@@ -1,0 +1,56 @@
+# 合成夹具：编排（正例）——服务名 / 端口 / 环境变量键集合与契约完全一致
+name: jty-ai
+
+services:
+  bisheng-backend:
+    image: ${BISHENG_BACKEND_IMAGE:-cr.dataelem.com/dataelement/bisheng-backend:v3.0.2}
+    volumes:
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/main.py:/app/bisheng/main.py:ro
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/knowledge/domain/services/knowledge_service.py:/app/bisheng/knowledge/domain/services/knowledge_service.py:ro
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/citation/domain/services/citation_resolve_service.py:/app/bisheng/citation/domain/services/citation_resolve_service.py:ro
+
+  bisheng-frontend:
+    image: ${BISHENG_FRONTEND_IMAGE:-cr.dataelem.com/dataelement/bisheng-frontend:v3.0.2}
+
+  bisheng-worker:
+    image: ${BISHENG_BACKEND_IMAGE:-cr.dataelem.com/dataelement/bisheng-backend:v3.0.2}
+    volumes:
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/main.py:/app/bisheng/main.py:ro
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/knowledge/domain/services/knowledge_service.py:/app/bisheng/knowledge/domain/services/knowledge_service.py:ro
+      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/citation/domain/services/citation_resolve_service.py:/app/bisheng/citation/domain/services/citation_resolve_service.py:ro
+
+  jty-extensions:
+    profiles: ["jty-extensions"]
+    build:
+      context: ${JTY_EXTENSIONS_BUILD_CONTEXT:-../jty-extensions}
+      dockerfile: Dockerfile
+    image: ${JTY_EXTENSIONS_IMAGE:-jty-extensions:local}
+    container_name: jty-extensions
+    init: true
+    ports:
+      - "${JTY_EXTENSIONS_BIND_ADDR:-127.0.0.1}:${JTY_EXTENSIONS_PORT:-8090}:8090"
+    environment:
+      TZ: Asia/Shanghai
+      JTY_MODEL_UPSTREAM_BASE_URL: "${JTY_MODEL_UPSTREAM_BASE_URL:?请在 deploy/.env 设置 JTY_MODEL_UPSTREAM_BASE_URL}"
+      JTY_MODEL_API_KEY: "${JTY_MODEL_API_KEY:?请在 deploy/.env 设置 JTY_MODEL_API_KEY}"
+      JTY_MODEL_UPSTREAM_PROFILE: ${JTY_MODEL_UPSTREAM_PROFILE:-responses}
+      JTY_MODEL_TIMEOUT_SECONDS: ${JTY_MODEL_TIMEOUT_SECONDS:-60}
+      BISHENG_JWT_SECRET: "${BISHENG_JWT_SECRET:?请在 deploy/.env 注入 64 位高熵 BISHENG_JWT_SECRET}"
+      BISHENG_JWT_ALG: ${BISHENG_JWT_ALG:-HS256}
+      JTY_MEMBER_BACKEND_BASE_URL: ${JTY_MEMBER_BACKEND_BASE_URL:-}
+      JTY_MEMBER_BACKEND_TOKEN: ${JTY_MEMBER_BACKEND_TOKEN:-}
+      JTY_DISABLE_WEB_BUILTIN_SKILLS: ${JTY_DISABLE_WEB_BUILTIN_SKILLS:-true}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=5).read()"]
+      start_period: 20s
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    depends_on:
+      bisheng-backend:
+        condition: service_started
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

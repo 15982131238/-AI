@@ -5,6 +5,7 @@
 #   - actions/checkout@v4 + fetch-depth: 0（gitleaks 全历史扫描前提）
 #   - gitleaks/gitleaks-action@v2 + GITHUB_TOKEN（自动加载仓库根 .gitleaks.toml）
 #   - actions/setup-python Python 3.11 + bandit==1.7.4 + pytest
+#   - 运行时依赖走单一真源 jty-extensions/requirements.txt（契约 K7，与镜像共用）
 #   - bandit -ll -r jty-extensions scripts（与 .pre-commit-config.yaml 一致）
 #   - pytest tests/ -q（契约：并行分支 C 提供 tests/test_phase0_audit.py，
 #     合流后此步骤才有真实用例；本分支独立存在时 pytest 退出码 5=无用例）
@@ -46,16 +47,17 @@ jobs:
         with:
           python-version: "3.11"
 
-      # 4. 安装门禁工具（bandit 版本锁定 1.7.4，与 pre-commit 一致）
+      # 4. 安装门禁工具与运行时依赖（bandit 版本锁定 1.7.4，与 pre-commit 一致）
       #    注意：bandit 1.7.4 运行时 import pbr.version，而其依赖 stevedore>=4
       #    已不再携带 pbr，干净环境不显式装 pbr 会 ModuleNotFoundError
       #    （已在本地干净 venv 实测复现并验证补装后恢复）
+      #    运行时依赖走**单一真源** jty-extensions/requirements.txt（契约 K7）：
+      #    该文件同时是镜像构建（jty-extensions/Dockerfile）的安装清单，
+      #    CI 与镜像共用同一份钉版清单，杜绝"CI 装一套、镜像装另一套"的版本漂移。
       - name: 安装 bandit 与 pytest
         run: |
           python -m pip install --upgrade pip
-          # httpx==0.28.1：jty-extensions/app/services/member_backend.py 顶层依赖
-          # （批次 20261205-1710-phase1d 分支B P1-1 / 裁决 J22 补声明，缺失则 CI pytest 收集即红）
-          pip install bandit==1.7.4 pbr pytest sqlglot==30.35.0 PyJWT==2.13.0 redis==5.0.0 httpx==0.28.1
+          pip install bandit==1.7.4 pbr pytest -r jty-extensions/requirements.txt
 
       # 5. bandit 静态安全扫描：-ll 仅报告中高危；目标 jty-extensions 与 scripts
       #    与 .pre-commit-config.yaml 中 bandit local hook 的扫描目标完全一致

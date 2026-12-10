@@ -1,0 +1,53 @@
+diff --git a/src/backend/bisheng/citation/domain/services/citation_resolve_service.py b/src/backend/bisheng/citation/domain/services/citation_resolve_service.py
+index 2c2ddc2..ad05c7f 100644
+--- a/src/backend/bisheng/citation/domain/services/citation_resolve_service.py
++++ b/src/backend/bisheng/citation/domain/services/citation_resolve_service.py
+@@ -164,7 +164,9 @@ class CitationResolveService:
+         if file_id is None:
+             return None
+ 
+-        file_bbox = await asyncio.to_thread(KnowledgeService.get_file_bbox, None, None, file_id)
++        # JTY / CVE-2026-111363: 内部调用改走显式的「未鉴权」内部方法
++        # （本调用方已在 _enrich_rag_item 中完成可见性过滤）。
++        file_bbox = await asyncio.to_thread(KnowledgeService.get_file_bbox_unchecked, file_id)
+         if file_bbox is None:
+             return None
+         return json.dumps(file_bbox, ensure_ascii=False)
+diff --git a/src/backend/bisheng/knowledge/domain/services/knowledge_service.py b/src/backend/bisheng/knowledge/domain/services/knowledge_service.py
+index e7bcaf1..8808836 100644
+--- a/src/backend/bisheng/knowledge/domain/services/knowledge_service.py
++++ b/src/backend/bisheng/knowledge/domain/services/knowledge_service.py
+@@ -2538,6 +2538,33 @@ class KnowledgeService(KnowledgeUtils):
+ 
+     @classmethod
+     def get_file_bbox(cls, request: Request, login_user: UserPayload, file_id: int) -> Any:
++        # JTY / CVE-2026-111363: file_bbox 越权读取（IDOR）修复，Fail-Closed。
++        # 端点入口必须带已认证用户：缺少登录用户一律拒绝，不设「内部调用」豁免旁路。
++        if login_user is None:
++            raise UnAuthorizedError(msg="CVE-2026-111363: file_bbox requires an authenticated user")
++        # 与上游 get_file_share_with_auth 同款惯例：先确认文件存在，再做业务动作鉴权。
++        file = KnowledgeFileDao.query_by_id_sync(file_id)
++        if not file:
++            raise NotFoundError(msg="file not found")
++        run_async_safe(
++            require_business_action(
++                login_user,
++                resource_type="knowledge_file",
++                resource_id=file_id,
++                action="download",
++            ),
++            timeout=60,
++        )
++        return cls.get_file_bbox_unchecked(file_id)
++
++    @classmethod
++    def get_file_bbox_unchecked(cls, file_id: int) -> Any:
++        """仅供服务端内部已完成可见性过滤的调用方使用（当前唯一调用方
++        `citation_resolve_service._resolve_bbox`），严禁被任何 HTTP 端点直接调用。
++
++        JTY / CVE-2026-111363: 本方法不做任何鉴权（无 login_user、无权限校验）。
++        """
++        # JTY / CVE-2026-111363: 原 get_file_bbox 取数函数体原样迁入此处。
+         file_info = KnowledgeFileDao.select_list([file_id])
+         file_info = file_info[0]
+         if not file_info.bbox_object_name:

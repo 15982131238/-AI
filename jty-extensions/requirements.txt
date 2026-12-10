@@ -1,14 +1,52 @@
 # =============================================================================
-# jty-extensions 运行时依赖锁定（批次 20261129-2023-phase1c · 分支 A · 契约 K8）
+# jty-extensions 运行时依赖锁定（批次 20261207-2103-launch-blockers · 分支 B · 契约 K7）
 # =============================================================================
-# 本批环境实测锁定版本（派单 K8：严禁改版本号）：
+# 本文件是 jty-extensions **运行时直接依赖的唯一真源**：
+#   - 容器镜像构建（jty-extensions/Dockerfile）执行 `pip install -r requirements.txt`；
+#   - CI 安全门禁（.github/workflows/ci-security.yml）执行
+#     `pip install bandit==1.7.4 pbr pytest -r jty-extensions/requirements.txt`；
+#   - 本地 CI 等价复现（scripts/ci_local_replay.py）复用同一清单。
+# 纪律：逐项精确钉版（Name==x.y.z，每行一条），严禁 `>=` / `~=` / 无版本行，
+#       严禁在 CI 与镜像中另写第二份安装清单（单一真源，防版本漂移）。
+# 版本来源：本机 Python 3.11 干净环境实测（见 _branch_products/attempt-1_diary.md
+#           「依赖闭环迭代记录」），并与 CLAUDE.md 第 2 节红线 2（许可合规）逐项核对。
+# =============================================================================
+
+# ── Web 框架与 ASGI 运行入口 ────────────────────────────────────────────────
+# FastAPI：全部路由（/healthz、/v1/responses、/v1/smart-query、/api/v1/members 等）
+# 的框架底座；app/main.py:create_app() 依赖。
+fastapi==0.136.3
+# Starlette：FastAPI 的底层 ASGI 框架；app/routers/admin_members.py 顶层
+# 直接引用 starlette.datastructures.FormData / UploadFile。
+starlette==0.52.1
+# Uvicorn：ASGI 服务器；compose 与镜像 CMD 均以 `uvicorn app.main:app` 启动。
+uvicorn==0.48.0
+
+# ── 配置与序列化 ────────────────────────────────────────────────────────────
+# PyYAML：加载 config/semantic_catalog.yaml（语义口径，红线 6）；
+# app/routers/smart_query.py 顶层 import yaml。
+PyYAML==6.0.2
+# PyJWT：core/auth.py 的 JWT 验签（import 名 jwt，发行名 PyJWT）。
+PyJWT==2.13.0
+
+# ── 模型代理与成员管理后端客户端 ────────────────────────────────────────────
+# HTTPX：app/jty_model_proxy.py / app/services/member_backend.py 顶层依赖。
+httpx==0.28.1
+# Redis：身份复核 seam 的运行时客户端（单测用 stub，不连真 Redis）。
+redis==5.0.0
+
+# ── 问数 AST 门禁 ───────────────────────────────────────────────────────────
+# sqlglot：app/services/sql_security_gate.py 的 AST 确定性门禁（红线 6 Fail-Closed）。
 sqlglot==30.35.0
 
-# 以下为本机已装的运行时依赖（部署时由 CI/compose 安装）：
-#   （原以注释行注明，attempt-2 P1-1 提升为钉版行：值不变，仅改呈现，
-#    便于依赖声明守卫测试统一解析 name==version 记号）
-PyJWT==2.13.0  # core/auth.py JWT 验签（裁决 J6：请求时 Fail-Closed）
-redis==5.0.0   # 身份复核 seam 的运行时客户端（单测用 stub，不连真 Redis）
+# ── 表单与文件上传解析（隐式框架依赖，import 扫描不可见）────────────────────
+# python-multipart：starlette 解析 multipart/form-data 的唯一后端；
+# app/routers/admin_members.py:288 _multipart_form() 走 `await request.form()`，
+# 缺此包时 FastAPI 启动即报 "The python-multipart library must be installed
+# to use form parsing."，属**框架隐式依赖**，必须显式声明。
+python-multipart==0.0.30
 
-# 批次 20261205-1710-phase1d 分支B P1-1：services/member_backend.py 顶层依赖
-httpx==0.28.1
+# ── PDF 一级解析（数字版；许可为 Apache-2.0/BSD-3，宪法红线 2 点名许可）──────
+# pypdfium2：pdf_pipeline/adapters.py 内**延迟导入**的数字版 PDF 文本/图片提取。
+# 宪法第 2 节红线 2 点名许可的解析组件；GB 级重依赖（docling / paddleocr）不进核心镜像。
+pypdfium2==5.10.1
