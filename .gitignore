@@ -41,6 +41,8 @@ htmlcov/
 node_modules/
 dist/
 build/
+# 自研前端的构建产物目录（名称是 apps-dist，上面的 dist/ 规则匹配不到，须单独列出）
+deploy/apps-dist/
 .vite/
 *.tsbuildinfo
 # 前端 lockfile 不入库（1C OPS-J10 / 1D J3 裁决：依赖树由包管理器按锁文件重装，锁文件不入库）
