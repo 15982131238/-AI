@@ -33,7 +33,14 @@ SCRIPT = REPO_ROOT / "scripts" / "assert_nginx_40301.py"
 MAIN_CONF = REPO_ROOT / "deploy" / "nginx" / "jty-ai.conf"
 CANARY_CONF = REPO_ROOT / "tests" / "fixtures" / "synthetic_nginx_canary.conf"
 
-GATE_403_FINGERPRINTS = {"NG-06-403-BLOCK-PATHS", "NG-07-403-DEFAULT-TYPE", "NG-08-403-RESPONSE-BODY"}
+# NG-08b（拦截正则须覆盖 /workspace/ 前缀）同属 403 拦截面：拦截块缺失时它必然失败，
+# 不纳入的话 canary 的失败项会被误判为「超出 403 拦截面」。
+GATE_403_FINGERPRINTS = {
+    "NG-06-403-BLOCK-PATHS",
+    "NG-07-403-DEFAULT-TYPE",
+    "NG-08-403-RESPONSE-BODY",
+    "NG-08b-403-COVERS-WORKSPACE-PREFIX",
+}
 
 
 def _load_script():
@@ -77,11 +84,11 @@ def test_canary_misses_403_block_while_main_has_it():
     main_code = module.strip_nginx_comments(MAIN_CONF.read_text(encoding="utf-8"))
     canary_code = module.strip_nginx_comments(CANARY_CONF.read_text(encoding="utf-8"))
 
-    assert "^/api/v1/" in main_code
+    assert "api/v1/" in main_code
     assert "(linsight/tasks|linsight/skills|mcp/stdio|validate/code)" in main_code
     assert "40301" in main_code
     # 反例：正文层面零残留
-    assert "^/api/v1/" not in canary_code
+    assert "api/v1/" not in canary_code
     assert "linsight/tasks" not in canary_code
     assert "40301" not in canary_code
     assert "default_type application/json" not in canary_code
@@ -110,7 +117,7 @@ def test_comment_confusion_sample_still_fails():
         "    listen 443 ssl http2;",
         "    server_name ai.jty.internal;",
         "    client_max_body_size 200M;",
-        "    # location ~* ^/api/v1/(linsight/tasks|linsight/skills|mcp/stdio|validate/code)",
+        "    # location ~* ^/(workspace/)?api/v1/(linsight/tasks|linsight/skills|mcp/stdio|validate/code)",
         "    # default_type application/json;",
         "    # return 403 '{\"status_code\":40301,\"status_message\":\"企业技能执行仅限桌面端本地沙箱调用，Web 端已禁用\"}';",
         "}",
@@ -261,6 +268,42 @@ def test_member_admin_fallback_outside_prefix_fails_with_ng22():
     )
 
 
+def test_ng08b_main_conf_covers_workspace_prefix():
+    """NG-08b 正例：主配置的拦截正则必须同时覆盖 /api/v1/ 与 /workspace/api/v1/ 两前缀。"""
+    module = _load_script()
+    fails = dict(module.run_checks(MAIN_CONF.read_text(encoding="utf-8")))
+    assert "NG-08b-403-COVERS-WORKSPACE-PREFIX" not in fails, (
+        f"主配置的拦截正则未覆盖工作台前缀：{fails.get('NG-08b-403-COVERS-WORKSPACE-PREFIX')}"
+    )
+
+
+def test_ng08b_fails_when_regex_misses_workspace_prefix():
+    """NG-08b 反例：把拦截正则换回只匹配 ^/api/v1/ 的旧形态，必须失败且失败项含 NG-08b。
+
+    证明 NG-08b 不是恒真断言：旧正则下 /workspace/api/v1/linsight/tasks 不被拦截。
+    """
+    module = _load_script()
+    raw = MAIN_CONF.read_text(encoding="utf-8")
+    narrowed = raw.replace("location ~* ^/(workspace/)?api/v1/", "location ~* ^/api/v1/")
+    assert narrowed != raw, "负样本构造失败"
+    fails = dict(module.run_checks(narrowed))
+    assert "NG-08b-403-COVERS-WORKSPACE-PREFIX" in fails, (
+        f"拦截正则未覆盖工作台前缀时 NG-08b 必须失败（断言空转）：{sorted(fails)}"
+    )
+
+
+def test_ng08b_rejects_regex_that_only_matches_workspace_prefix():
+    """NG-08b 反例（另一侧）：拦截正则只覆盖 /workspace/ 前缀而漏掉 /api/v1/ 同样必须失败。"""
+    module = _load_script()
+    raw = MAIN_CONF.read_text(encoding="utf-8")
+    narrowed = raw.replace("location ~* ^/(workspace/)?api/v1/", "location ~* ^/workspace/api/v1/")
+    assert narrowed != raw, "负样本构造失败"
+    fails = dict(module.run_checks(narrowed))
+    assert "NG-08b-403-COVERS-WORKSPACE-PREFIX" in fails, (
+        f"拦截正则漏掉 /api/v1/ 前缀时 NG-08b 必须失败（断言空转）：{sorted(fails)}"
+    )
+
+
 def test_canary_equals_main_minus_403_block():
     """canary 等价性守卫：主配置剔除 403 拦截块后（注释/空行不敏感）必须与
     canary 正文一致 —— 防止主配置演进后 canary 漂移、反例口径失真
@@ -268,7 +311,7 @@ def test_canary_equals_main_minus_403_block():
     module = _load_script()
     main_raw = MAIN_CONF.read_text(encoding="utf-8")
     canary_raw = CANARY_CONF.read_text(encoding="utf-8")
-    main_minus_403 = _remove_location_block(main_raw, "^/api/v1/")
+    main_minus_403 = _remove_location_block(main_raw, "api/v1/")
     assert _normalize_code_lines(main_minus_403) == _normalize_code_lines(canary_raw), (
         "canary 已与主配置漂移：请按「主配置剔除 403 拦截块（含其注释）」重新生成本合成夹具"
     )

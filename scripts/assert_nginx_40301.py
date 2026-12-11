@@ -53,9 +53,13 @@ EXPECT_403_BODY = (
     '{"status_code":40301,'
     '"status_message":"企业技能执行仅限桌面端本地沙箱调用，Web 端已禁用"}'
 )
-#: 红线 3 / K4：四条执行类路由前缀（逐字）
+#: 红线 3 / K4：四条执行类路由前缀（逐字）。
+#: 批次 20261210-2100-deploy-smoke：拦截前缀扩为 `^/(workspace/)?api/v1/`。
+#: 原因：上游工作台前端以 /workspace 为基路径，接口请求形如 /workspace/api/v1/...，
+#: 上游前端容器会把该前缀归一为 /api 再转发；只匹配 ^/api/v1/ 时经工作台前缀可绕过
+#: 拦截（已用 re 实测：旧正则对 /workspace/api/v1/linsight/tasks 不命中）。
 EXPECT_403_LOCATION = (
-    "location ~* ^/api/v1/"
+    "location ~* ^/(workspace/)?api/v1/"
     "(linsight/tasks|linsight/skills|mcp/stdio|validate/code)"
 )
 
@@ -80,6 +84,8 @@ GATE_403_FINGERPRINTS = {
     "NG-06-403-BLOCK-PATHS",
     "NG-07-403-DEFAULT-TYPE",
     "NG-08-403-RESPONSE-BODY",
+    # NG-08b 同属 403 拦截面：拦截块缺失时它必然失败，须计入拦截判据
+    "NG-08b-403-COVERS-WORKSPACE-PREFIX",
 }
 
 
@@ -232,13 +238,15 @@ def collect_items(raw_text: str) -> list[tuple[str, bool, str]]:
 
     # ---- NG-06/07/08：40301 拦截块（红线 3 核心） ----
     loc403_body = None
+    loc403_header = ""
     for hdr, body in blocks:
         if (
             hdr.startswith("location")
-            and "^/api/v1/" in hdr
+            and "^/(workspace/)?api/v1/" in hdr
             and hdr.strip().endswith("(linsight/tasks|linsight/skills|mcp/stdio|validate/code)")
         ):
             loc403_body = body
+            loc403_header = hdr
             break
     add(
         "NG-06-403-BLOCK-PATHS",
@@ -263,6 +271,31 @@ def collect_items(raw_text: str) -> list[tuple[str, bool, str]]:
     else:
         items.append(("NG-07-403-DEFAULT-TYPE", False, "403 拦截块缺失，无法断言 default_type"))
         items.append(("NG-08-403-RESPONSE-BODY", False, "403 拦截块缺失，无法断言响应体"))
+
+    # ---- NG-08b：拦截正则必须覆盖工作台前缀（红线 3 防绕过）----
+    # 对拦截块的 location 文本做**行为级**验证：用它与 nginx 相同的不区分大小写语义
+    # 编译后，两个前缀下的四条执行类路径都必须命中。旧正则 ^/api/v1/ 在此断言下失败。
+    # 定位条件与上面 NG-06 取 loc403 块头是同一块（loc403_header），避免两处各写一套条件。
+    bypass_ok = False
+    match = re.match(r"location\s+~\*?\s*(\S+)", loc403_header) if loc403_header else None
+    if match is not None:
+        try:
+            compiled = re.compile(match.group(1), re.IGNORECASE)
+        except re.error:
+            compiled = None
+        if compiled is not None:
+            probes = [
+                f"{prefix}api/v1/{tail}"
+                for prefix in ("/", "/workspace/")
+                for tail in ("linsight/tasks", "linsight/skills", "mcp/stdio", "validate/code")
+            ]
+            bypass_ok = all(compiled.search(probe) is not None for probe in probes)
+    add(
+        "NG-08b-403-COVERS-WORKSPACE-PREFIX",
+        bypass_ok,
+        "403 拦截正则同时覆盖 /api/v1/ 与 /workspace/api/v1/ 两前缀（工作台前缀不可绕过）",
+        "403 拦截正则必须同时覆盖 /api/v1/ 与 /workspace/api/v1/ 两前缀下的四条执行类路径",
+    )
 
     # ---- NG-09/10：BISHENG 双 SPA 静态托管 ----
     root_body = None
