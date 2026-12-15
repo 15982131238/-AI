@@ -12,7 +12,10 @@ export default defineConfig({
     strictPort: false,
   },
   build: {
-    outDir: 'dist',
+    // 构建产物直接落 deploy/apps-dist/member-admin/（契约 K2；该目录已被
+    // .gitignore 覆盖，产物不入库，仅用于部署托管冒烟）。
+    outDir: '../../deploy/apps-dist/member-admin',
+    emptyOutDir: true,
     sourcemap: false,
   },
 });
