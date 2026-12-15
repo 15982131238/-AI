@@ -32,8 +32,9 @@ git -C bisheng rev-parse HEAD        # 必须 = 81071da7ec5a30c1528a111db12bcf17
 # ② 补丁门禁 check（只读：可应用性 + CRLF/UTF-8 补丁卫生；退出码 0 才继续）
 python scripts/bisheng_patches.py check --clone bisheng
 
-# ③ 真实打补丁（幂等；HEAD 前缀不符自动拒绝；退出码 0 才继续）
-python scripts/bisheng_patches.py apply --clone bisheng --expect-rev 81071da
+# ③ 真实打补丁（幂等；HEAD 前缀不符自动拒绝，默认按 81071da 前缀校验；退出码 0 才继续。
+#    部署不传 --expect-rev，用工具默认值即可；显式传参仅供测试场景使用）
+python scripts/bisheng_patches.py apply --clone bisheng
 
 # ④ 补丁态核验（系统临时目录副本，clone 只读；必须 PATCHES=2 / CVE_PASS=3/3 / RESULT: PASS）
 python scripts/bisheng_patches.py verify --clone bisheng
@@ -50,7 +51,7 @@ CVE 核验未过 / 全树不变量被破坏）；`3` = 参数错误。任何非 
 1. **容器内补丁落地计数**（≥ 1 才算落地）：
 
    ```bash
-   docker compose -f deploy/docker-compose.jty.yml exec api \
+   docker compose -f deploy/docker-compose.jty.yml exec bisheng-backend \
      grep -c "CVE-2026-111363" /app/bisheng/knowledge/domain/services/knowledge_service.py
    # 期望输出 ≥ 1；为 0 说明补丁未进容器镜像，立即停线
    ```

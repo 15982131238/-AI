@@ -663,6 +663,10 @@ def _validated_page(page: Any) -> tuple[int, int, int, list[Any]]:
 # ---------------------------------------------------------------------------
 #: 管理员身份依赖（鉴权 + 取操作者；契约 K2 逐字 require_roles("admin")）
 AdminIdentity = Annotated[BishengIdentity, Depends(require_roles(ADMIN_ROLE_KEY))]
+# 防回归（红线 5 / R-C1）：携带请求体的端点（``JSONObjectBody`` / ``MultipartForm``）
+# 必须把 ``identity`` 声明在请求体依赖**之前**——FastAPI 按声明序解析依赖，若请求体
+# 依赖在前，坏请求体会先于鉴权抛 422（未登录者可探测解析行为）。次序由
+# ``tests/test_member_auth_order.py`` 双向断言守护。
 
 
 @router.get("/members")
@@ -711,7 +715,7 @@ def get_member_meta(*, request: Request, identity: AdminIdentity) -> dict[str, A
 
 @router.post("/members")
 def create_member(
-    *, request: Request, payload: JSONObjectBody, identity: AdminIdentity
+    *, request: Request, identity: AdminIdentity, payload: JSONObjectBody
 ) -> dict[str, Any]:
     """新建成员（契约 K2）：``{id, username, initial_password}``，初始口令仅此一次。"""
     ctx = _write_context(request, identity)
@@ -732,7 +736,7 @@ def create_member(
 
 @router.patch("/members/{member_id}")
 def update_member(
-    *, request: Request, member_id: str, payload: JSONObjectBody, identity: AdminIdentity
+    *, request: Request, member_id: str, identity: AdminIdentity, payload: JSONObjectBody
 ) -> dict[str, Any]:
     """编辑成员（契约 K2）：``{id, updated:[字段名]}``；``username`` 不可改。
 
@@ -762,7 +766,7 @@ def update_member(
 
 @router.post("/members/{member_id}/status")
 def set_member_status(
-    *, request: Request, member_id: str, payload: JSONObjectBody, identity: AdminIdentity
+    *, request: Request, member_id: str, identity: AdminIdentity, payload: JSONObjectBody
 ) -> dict[str, Any]:
     """启用 / 停用（契约 K2）：``{status: "active" | "disabled"}`` → ``{id, status}``。"""
     ctx = _write_context(request, identity)
@@ -821,8 +825,8 @@ def download_import_template(*, identity: AdminIdentity) -> Response:
 def preview_member_import(
     *,
     request: Request,
-    form: MultipartForm,
     identity: AdminIdentity,
+    form: MultipartForm,
 ) -> dict[str, Any]:
     """上传预检（契约 K2）：multipart ``file`` 字段；逐行校验与查重，**不写入任何数据**。
 
@@ -844,7 +848,7 @@ def preview_member_import(
 
 @router.post("/members/import")
 def import_members(
-    *, request: Request, payload: JSONObjectBody, identity: AdminIdentity
+    *, request: Request, identity: AdminIdentity, payload: JSONObjectBody
 ) -> dict[str, Any]:
     """确认导入（契约 K2）：``{confirm_token}`` → ``{created, total}``；整批原子。"""
     ctx = _write_context(request, identity)
