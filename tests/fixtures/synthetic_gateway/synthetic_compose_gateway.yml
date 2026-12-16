@@ -1,0 +1,18 @@
+  jty-gateway:
+    image: ${JTY_GATEWAY_IMAGE:-nginx:1.30-alpine}
+    container_name: jty-gateway
+    ports:
+      - "${JTY_GATEWAY_PORT:-443}:443"
+    volumes:
+      - ${JTY_GATEWAY_MAIN_CONF:-./nginx/nginx.conf}:/etc/nginx/nginx.conf:ro
+      - ${JTY_GATEWAY_ROUTES_CONF:-./nginx/jty-ai.conf}:/etc/nginx/jty/jty-ai.conf:ro
+      - ${JTY_GATEWAY_TLS_CERT_DIR:-./certs}:/etc/nginx/jty-tls:ro
+      - ${JTY_APPS_DIST_DIR:-./apps-dist}:/usr/share/nginx/jty-apps:ro
+    depends_on:
+      bisheng-backend:
+        condition: service_started
+      jty-extensions:
+        condition: service_started
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
