@@ -95,9 +95,16 @@ def _setup_stdio() -> None:
 
 
 def run_git(args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess:
-    """执行 git 命令（文本模式，UTF-8 解码；不做任何写操作决策，由调用方把关）。"""
+    """执行 git 命令（文本模式，UTF-8 解码；不做任何写操作决策，由调用方把关）。
+
+    统一注入 ``-c core.autocrlf=false``（P2-3 / J14③）：Windows 本机
+    ``core.autocrlf`` 可能开启，``git apply`` 写出的补丁态副本会被转成 CRLF，
+    与 clone 原版字节不一致（副本 CR 计数恰为补丁新增行数）。该配置只在本次
+    子进程生效，不改变用户全局 git 配置；对 rev-parse / apply --check 等只读
+    调用无行为影响。
+    """
     return subprocess.run(
-        ["git", *args],
+        ["git", "-c", "core.autocrlf=false", *args],
         cwd=None if cwd is None else str(cwd),
         capture_output=True,
         text=True,
