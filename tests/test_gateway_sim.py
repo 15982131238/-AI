@@ -95,15 +95,16 @@ class _UpstreamServer(ThreadingHTTPServer):
 
 
 #: 合成静态文件的内容：相对路径 → 文件内容。运行时写入每个用例自己的临时目录。
-#: 不放在 tests/fixtures 下：其中的目录名 build/ 与 dist/ 会被 .gitignore 排除，入库后其它机器上会缺失。
+#: 不放在 tests/fixtures 下：其中的目录名 build/ 会被 .gitignore 排除，入库后其它机器上会缺失。
+#: 三个自研应用为直出布局（裁决 J29：<apps-dist>/<app>/ 下直接是 index.html，无 dist 层）。
 #: ops-dashboard 故意不提供（用于验证「构建产物缺失时返回 404」）。
 SYNTHETIC_STATIC_FILES: dict[str, str] = {
     "static/client/build/index.html": "<!doctype html><title>synthetic-client</title><body>client-shell</body>\n",
     "static/client/build/assets/app.js": "// synthetic client asset\n",
     "static/platform/build/index.html": "<!doctype html><title>synthetic-platform</title><body>platform-shell</body>\n",
-    "apps/smart-query/dist/index.html": "<!doctype html><title>synthetic-smart-query</title><body>smart-query-shell</body>\n",
-    "apps/smart-query/dist/assets/app.js": "// synthetic smart-query asset\n",
-    "apps/member-admin/dist/index.html": "<!doctype html><title>synthetic-member-admin</title><body>member-admin-shell</body>\n",
+    "apps/smart-query/index.html": "<!doctype html><title>synthetic-smart-query</title><body>smart-query-shell</body>\n",
+    "apps/smart-query/assets/app.js": "// synthetic smart-query asset\n",
+    "apps/member-admin/index.html": "<!doctype html><title>synthetic-member-admin</title><body>member-admin-shell</body>\n",
 }
 
 
@@ -380,6 +381,68 @@ class TestStatic:
         status, _headers, body = gateway.request("GET", "/apps/kb-drawer/")
         assert status == 200
         assert "client-shell" in body.decode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# 直出布局防再发（裁决 J29 · attempt-2 定向返修）
+# ---------------------------------------------------------------------------
+class TestAppsDistDirectLayout:
+    """三个自研应用的产物布局钉死为直出：<apps-dist>/<app>/index.html，无 dist 层。
+
+    J29 裁决背景：attempt-1 的 conf alias 与 map_static 按 <app>/dist/ 旧两段布局实现，
+    与 B 分支 vite outDir 直出、D 分支 deploy/README.md §3 互斥（B 布局经实测全 404）。
+    本类钉住直出映射，防止 dist 两段形态被再次引入。
+    """
+
+    def _context(self, tmp_path: Path):
+        sim = _load_simulator()
+        return sim, sim.SimContext(
+            backend="http://127.0.0.1:1",
+            ext="http://127.0.0.1:2",
+            apps_dist=tmp_path / "apps-dist",
+            static_root=tmp_path / "static",
+        )
+
+    def test_map_static_maps_app_root_directly(self, tmp_path: Path) -> None:
+        """容器内 <jty-apps>/<app>/ 一步映射到宿主 <apps-dist>/<app>/，不拼接 dist 段。"""
+        _sim, ctx = self._context(tmp_path)
+        host_dir, prefix = ctx.map_static("/usr/share/nginx/jty-apps/smart-query/")
+        assert prefix == "/usr/share/nginx/jty-apps/"
+        assert host_dir == tmp_path / "apps-dist" / "smart-query"
+
+    def test_map_static_rejects_dist_two_segment_form(self, tmp_path: Path) -> None:
+        """旧 dist 两段形态（<app>/dist/）不再被映射（fail-closed）：dist 层不是任何环节的依赖。"""
+        _sim, ctx = self._context(tmp_path)
+        assert ctx.map_static("/usr/share/nginx/jty-apps/smart-query/dist/") is None
+
+    def test_direct_layout_serves_pages_and_assets_without_dist_dirs(self, gateway: _Gateway) -> None:
+        """夹具树为纯直出布局（无任何 dist/ 目录）时，页面与资产请求必须 200。"""
+        # 前提自证：夹具树不含任何 dist 层路径
+        dist_paths = [rel for rel in SYNTHETIC_STATIC_FILES if "dist" in Path(rel).parts]
+        assert dist_paths == [], f"夹具必须为纯直出布局，实得 dist 路径：{dist_paths}"
+        for path, marker in (
+            ("/apps/smart-query/", "smart-query-shell"),
+            ("/apps/member-admin/", "member-admin-shell"),
+        ):
+            status, headers, body = gateway.request("GET", path)
+            assert status == 200
+            assert marker in body.decode("utf-8")
+            assert headers["content-type"].startswith("text/html")
+        status, headers, body = gateway.request("GET", "/apps/smart-query/assets/app.js")
+        assert status == 200
+        assert headers["content-type"].startswith("application/javascript")
+        assert b"smart-query" in body
+
+    def test_dist_layer_url_is_not_a_dependency(self, gateway: _Gateway) -> None:
+        """dist 层 URL 只是普通路径：按 nginx try_files 语义回退 SPA 入口，绝非 dist 专用映射。
+
+        夹具树中没有 dist/ 目录仍能正常工作（上一用例）——证明 dist 层不是依赖；
+        本用例再证 dist 形态 URL 不会经由某种 dist 拼接被特殊满足。
+        """
+        status, headers, body = gateway.request("GET", "/apps/smart-query/dist/index.html")
+        assert status == 200  # 200 来自 try_files 回退到 /apps/smart-query/index.html（nginx 同语义）
+        assert "smart-query-shell" in body.decode("utf-8")
+        assert headers["content-type"].startswith("text/html")
 
 
 # ---------------------------------------------------------------------------

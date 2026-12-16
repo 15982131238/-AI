@@ -239,7 +239,7 @@ def test_inconsistent_app_static_dir_fails_with_ng21():
     module = _load_script()
     raw = MAIN_CONF.read_text(encoding="utf-8")
     tampered = raw.replace(
-        "alias /usr/share/nginx/jty-apps/ops-dashboard/dist/;",
+        "alias /usr/share/nginx/jty-apps/ops-dashboard/;",
         "alias /usr/share/nginx/jty-apps/ops-dashboard/build/;",
     )
     assert tampered != raw, "负样本构造失败"

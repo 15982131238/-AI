@@ -14,7 +14,7 @@
     --port         监听端口，默认 8443
     --backend      模拟基座后端地址（对应 upstream bisheng_backend）
     --ext          扩展服务地址（对应 upstream jty_extensions）
-    --apps-dist    三个自研前端构建产物的根目录（其下按应用名分子目录，各含 dist/）
+    --apps-dist    三个自研前端构建产物的根目录（其下按应用名分子目录，直出布局，无 dist 层）
     --static-root  基座双前端构建产物的根目录（其下需有 client/build 与 platform/build）
     --conf         路由规则文件路径，默认 deploy/nginx/jty-ai.conf
 
@@ -305,18 +305,19 @@ class SimContext:
     def map_static(self, container_path: str) -> tuple[Path, str] | None:
         """容器内静态路径 → (宿主目录, 被替换掉的前缀长度)；无法映射返回 None。
 
-        例如 /usr/share/nginx/jty-apps/smart-query/dist/ → (<apps-dist>/smart-query/dist, 前缀长度)。
+        jty-apps 为直出布局（裁决 J29）：/usr/share/nginx/jty-apps/smart-query/ → (<apps-dist>/smart-query, 前缀长度)。
+        要求恰含一个应用名段；带更深路径段（如旧 dist 布局的两段形态）一律拒绝，保持 fail-closed。
         """
         normalized = container_path if container_path.endswith("/") else container_path + "/"
         for prefix, key in CONTAINER_STATIC_PREFIXES:
             if normalized.startswith(prefix):
                 if key == "apps_dist":
-                    # /usr/share/nginx/jty-apps/<应用名>/dist/ → <apps-dist>/<应用名>/dist/
+                    # /usr/share/nginx/jty-apps/<应用名>/ → <apps-dist>/<应用名>/
                     rest = normalized[len(prefix) :]
                     parts = rest.rstrip("/").split("/")
-                    if len(parts) != 2 or parts[1] != "dist":
+                    if len(parts) != 1 or not parts[0]:
                         return None
-                    host_dir = self.apps_dist.joinpath(parts[0], "dist")
+                    host_dir = self.apps_dist.joinpath(parts[0])
                 elif key == "client_build":
                     host_dir = self.static_root / "client" / "build"
                 else:

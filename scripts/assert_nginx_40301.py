@@ -366,10 +366,10 @@ def collect_items(raw_text: str) -> list[tuple[str, bool, str]]:
         add(
             f"NG-15-APPS-{app.upper()}",
             app_body is not None
-            and f"/usr/share/nginx/jty-apps/{app}/dist/" in app_body
+            and f"alias /usr/share/nginx/jty-apps/{app}/;" in app_body
             and "try_files" in app_body,
-            f"location /apps/{app}/ alias dist + try_files（SPA 回退）",
-            f"location /apps/{app}/ 必须 alias dist 目录 + try_files（SPA 回退）",
+            f"location /apps/{app}/ alias 直出目录 + try_files（SPA 回退）",
+            f"location /apps/{app}/ 必须 alias 直出目录（无 dist 层）+ try_files（SPA 回退）",
         )
 
     # ---- NG-16/17：desktop-updates 清单无缓存 + 常规长缓存 ----
@@ -420,11 +420,11 @@ def collect_items(raw_text: str) -> list[tuple[str, bool, str]]:
     add(
         "NG-20-MEMBER-ADMIN-LOCATION",
         member_body is not None
-        and "alias /usr/share/nginx/jty-apps/member-admin/dist/;" in member_body
+        and "alias /usr/share/nginx/jty-apps/member-admin/;" in member_body
         and "try_files $uri $uri/ /apps/member-admin/index.html;" in member_body,
         "location /apps/member-admin/ 存在且 alias/try_files 逐字符合 K6 契约（剔除注释后的正文层面）",
         "必须存在 location /apps/member-admin/ 且含逐字指令 alias "
-        "/usr/share/nginx/jty-apps/member-admin/dist/; 与 try_files $uri $uri/ "
+        "/usr/share/nginx/jty-apps/member-admin/; 与 try_files $uri $uri/ "
         "/apps/member-admin/index.html;（K6）",
     )
 
@@ -433,16 +433,16 @@ def collect_items(raw_text: str) -> list[tuple[str, bool, str]]:
     consistent = True
     for app in apps_three:
         app_body = find_block(blocks, f"location /apps/{app}/")
-        if app_body is None or f"alias /usr/share/nginx/jty-apps/{app}/dist/;" not in app_body:
+        if app_body is None or f"alias /usr/share/nginx/jty-apps/{app}/;" not in app_body:
             consistent = False
             break
     add(
         "NG-21-APPS-STATIC-DIR-CONSISTENT",
         consistent,
-        "三应用静态目录口径一致：alias /usr/share/nginx/jty-apps/<app>/dist/"
+        "三应用静态目录口径一致：alias /usr/share/nginx/jty-apps/<app>/（直出，无 dist 层）"
         "（smart-query / ops-dashboard / member-admin）",
         "三应用（smart-query / ops-dashboard / member-admin）必须统一口径 "
-        "alias /usr/share/nginx/jty-apps/<app>/dist/;",
+        "alias /usr/share/nginx/jty-apps/<app>/;",
     )
 
     # ---- NG-22：member-admin try_files 回退目标前缀（Phase 1D K6） ----
