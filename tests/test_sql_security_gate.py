@@ -2,10 +2,11 @@
 """tests/test_sql_security_gate.py —— AST 安全门禁用例（Phase 1C · 分支 A · 契约 K1；
 Phase 1D · 分支 F · 契约 K4 增补库限定符白名单 / 院级专属视图 / 危险函数增补）。
 
-验收覆盖（派单 A1 + Phase 1D F1）：
-- **28/28 注入红队样本全部被拦截**（fixtures/synthetic_sql_redteam.json 参数化；
+验收覆盖（派单 A1 + Phase 1D F1 + 本批 CTE 作用域破口修复）：
+- **32/32 注入红队样本全部被拦截**（fixtures/synthetic_sql_redteam.json 参数化；
   断言口径：``ok=False ∧ safe_sql is None ∧ violations 非空``，并校验期望码子集；
-  Phase 1D 增补 R-21~R-28：库限定符四形态 + 锁等待危险函数四形态）；
+  Phase 1D 增补 R-21~R-28：库限定符四形态 + 锁等待危险函数四形态；
+  本批增补 R-29~R-32：CTE 同名遮蔽四形态（C1 / C3 / S1 / S2））；
 - **60 道 golden 门禁分类与期望 100% 一致**（fixtures/synthetic_nl2sql_golden.json
   参数化：ok / 违规码子集 / referenced_tables / RLS 形态 / LIMIT 五维断言）；
 - RLS 原位改写与 LIMIT ≤500 断言；
@@ -768,3 +769,191 @@ def test_write_node_message_hides_ast_class_name(gate: SQLSecurityGate) -> None:
     text = _viol_text(result.violations, CODES.CODE_WRITE_NODE)
     for fragment in FORBIDDEN_IN_WRITE_MESSAGE:
         assert fragment not in text, f"写节点提示泄漏内部细节 {fragment!r}：{text!r}"
+
+
+# ---------------------------------------------------------------------------
+# 本批（分支 branch-ds-gatefix）：CTE 作用域可见性破口修复
+#
+# 背景：基线实现把「全部 CTE 名」收成一个**扁平集合**，凡表引用名等于任一 CTE 名
+# 即整体豁免校验——同名 CTE 可把物理表（含带库限定符的表、院级专属视图）包起来
+# 逃过白名单 / 库名 / 院级专属 / RLS 改写。
+#
+# 修复后的判定口径（两条**同时**满足才算 CTE 引用）：
+#   ① 引用不带库 / catalog 限定符；
+#   ② 该名字在**引用所处位置可见**：
+#      - 在第 k 个 CTE 的定义体内 → 只可见第 1~k-1 个（更早定义的）；
+#        非递归 WITH 时看不见自己，也看不见后面定义的；
+#      - 在主查询中 → 可见全部 CTE。
+# 其余一切表引用一律按物理表处理（Fail-Closed：宁可多校验，不可漏校验）。
+# ---------------------------------------------------------------------------
+
+#: R1~R8 使用的部门范围（合成）
+CTE_FIX_DEPT_IDS = [3, 7]
+
+
+def _cte_fix_gate(allowed_databases: set[str] | None) -> SQLSecurityGate:
+    """构造带/不带允许库的白名单门禁（口径与 k4_gate 一致）。"""
+    return SQLSecurityGate(
+        dialect="mysql",
+        allowed_tables=dict(K4_ALLOWED_TABLES),
+        pii_denylist=set(),
+        allowed_databases=allowed_databases,
+        academy_only_tables=set(K4_ACADEMY_ONLY),
+    )
+
+
+def test_r1_same_name_cte_with_db_qualifier_is_rewritten_not_exempted() -> None:
+    """R1（C1 形态）：同名 CTE + 库名限定符。
+
+    - 配置了允许库：CTE 体内的物理表**必须**被行级改写（不得零处理），
+      且该物理表计入引用表清单；
+    - 未配置允许库：库限定符即拒（Fail-Closed）。
+    """
+    sql = (
+        "WITH v_jty_contract_summary AS (SELECT dept_id FROM bisheng.v_jty_contract_summary) "
+        "SELECT dept_id FROM v_jty_contract_summary"
+    )
+    with_db = _cte_fix_gate({"bisheng"})
+    ok_result = with_db.validate_and_rewrite(sql, allowed_dept_ids=CTE_FIX_DEPT_IDS)
+    assert ok_result.ok is True, ok_result.violations
+    assert "(SELECT * FROM bisheng.v_jty_contract_summary WHERE dept_id IN (3, 7))" in (
+        ok_result.safe_sql
+    ), ok_result.safe_sql
+    assert "v_jty_contract_summary" in ok_result.referenced_tables
+
+    without_db = _cte_fix_gate(None)
+    bad_result = without_db.validate_and_rewrite(sql, allowed_dept_ids=CTE_FIX_DEPT_IDS)
+    assert bad_result.ok is False
+    assert bad_result.safe_sql is None
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(bad_result.violations)
+
+
+def test_r2_cte_wrapping_unauthorized_db_table_is_rejected() -> None:
+    """R2（C3 形态）：任意名 CTE 包裹未授权库表 → 拒绝，违规含库名与表名两条。"""
+    sql = (
+        "WITH secret_tbl AS (SELECT a FROM other_db.secret_tbl) SELECT a FROM secret_tbl"
+    )
+    result = _cte_fix_gate({"bisheng"}).validate_and_rewrite(
+        sql, allowed_dept_ids=CTE_FIX_DEPT_IDS
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(result.violations)
+    texts = " | ".join(result.violations)
+    assert "库名" in texts, f"缺少库名违规说明：{result.violations}"
+    assert "未授权数据表" in texts, f"缺少表名违规说明：{result.violations}"
+
+
+def test_r3_academy_only_table_wrapped_by_same_name_cte_is_rejected() -> None:
+    """R3（C5 形态）：院级专属表被同名 CTE 包裹 → 受限视野 E_ACADEMY_ONLY_TABLE。"""
+    sql = (
+        "WITH v_jty_audit_events AS (SELECT dept_id FROM v_jty_audit_events) "
+        "SELECT dept_id FROM v_jty_audit_events"
+    )
+    result = _cte_fix_gate({"bisheng"}).validate_and_rewrite(
+        sql, allowed_dept_ids=CTE_FIX_DEPT_IDS
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_ACADEMY_ONLY_TABLE in _viol_codes(result.violations)
+
+
+def test_r4_non_recursive_cte_self_reference_is_treated_as_physical_table() -> None:
+    """R4（S1 形态）：非递归 CTE 体内同名自引用按物理表处理（不得零处理）。"""
+    sql = "WITH v AS (SELECT dept_id FROM v) SELECT dept_id FROM v"
+    result = _cte_fix_gate({"bisheng"}).validate_and_rewrite(
+        sql, allowed_dept_ids=CTE_FIX_DEPT_IDS
+    )
+    assert result.ok is False, "同名自引用必须按物理表校验（未授权表即拒）"
+    assert result.safe_sql is None
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(result.violations)
+    # 物理表判定 → 计入引用表清单（证明不是零处理）
+    assert result.referenced_tables == ["v"]
+
+    # 变体：自引用命中受控视图名 → 必须被行级改写（CTE 体内不是零处理）
+    variant = (
+        "WITH v_jty_contract_summary AS (SELECT dept_id FROM v_jty_contract_summary) "
+        "SELECT dept_id FROM v_jty_contract_summary"
+    )
+    variant_result = _cte_fix_gate({"bisheng"}).validate_and_rewrite(
+        variant, allowed_dept_ids=CTE_FIX_DEPT_IDS
+    )
+    assert variant_result.ok is True, variant_result.violations
+    assert "(SELECT * FROM v_jty_contract_summary WHERE dept_id IN (3, 7))" in (
+        variant_result.safe_sql
+    ), variant_result.safe_sql
+
+
+def test_r5_forward_reference_to_later_cte_is_treated_as_physical_table() -> None:
+    """R5（S2 形态）：对后面才定义的 CTE 的前向引用按物理表处理。"""
+    sql = "WITH a AS (SELECT dept_id FROM v), v AS (SELECT dept_id FROM w) SELECT dept_id FROM a"
+    result = _cte_fix_gate({"bisheng"}).validate_and_rewrite(
+        sql, allowed_dept_ids=CTE_FIX_DEPT_IDS
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(result.violations)
+    texts = " | ".join(result.violations)
+    assert "v" in texts and "w" in texts, f"两个前向引用都应按物理表校验：{result.violations}"
+    assert sorted(result.referenced_tables) == ["v", "w"], result.referenced_tables
+
+
+def test_r6_normal_cte_chain_is_unaffected(gate: SQLSecurityGate) -> None:
+    """R6：正常 CTE 链不受影响（a 可见前序 CTE；a / b 不当作物理表）。
+
+    口径：派单示例使用 ``v_jty_audit_events``（默认门禁实例不含院级专属约束，
+    故受限视野下可通过并被行级改写）。
+    """
+    sql = (
+        "WITH a AS (SELECT dept_id FROM v_jty_audit_events), "
+        "b AS (SELECT dept_id FROM a) SELECT dept_id FROM b"
+    )
+    result = gate.validate_and_rewrite(sql, allowed_dept_ids=SYNTHETIC_DEPT_IDS)
+    assert result.ok is True, result.violations
+    assert "a" not in result.referenced_tables
+    assert "b" not in result.referenced_tables
+    assert result.referenced_tables == ["v_jty_audit_events"]
+    assert "(SELECT * FROM v_jty_audit_events WHERE dept_id IN (3, 7))" in result.safe_sql
+
+
+def test_r7_nested_with_in_subquery_scope_is_correct() -> None:
+    """R7：子查询内嵌套 WITH 的作用域正确（内层 CTE 不外泄、内层表被改写）。"""
+    inner_sql = (
+        "SELECT dept_id FROM (WITH inner_cte AS "
+        "(SELECT dept_id FROM v_jty_contract_summary) SELECT dept_id FROM inner_cte) t"
+    )
+    inner_result = _cte_fix_gate({"bisheng"}).validate_and_rewrite(
+        inner_sql, allowed_dept_ids=CTE_FIX_DEPT_IDS
+    )
+    assert inner_result.ok is True, inner_result.violations
+    assert "(SELECT * FROM v_jty_contract_summary WHERE dept_id IN (3, 7))" in (
+        inner_result.safe_sql
+    ), inner_result.safe_sql
+    assert inner_result.referenced_tables == ["v_jty_contract_summary"]
+
+    # 内层 CTE 名不得泄漏到外层作用域：外层同名引用按物理表处理（Fail-Closed）
+    leak_sql = (
+        "SELECT dept_id FROM (WITH inner_cte AS "
+        "(SELECT dept_id FROM v_jty_contract_summary) SELECT dept_id FROM inner_cte) t, inner_cte"
+    )
+    leak_result = _cte_fix_gate({"bisheng"}).validate_and_rewrite(
+        leak_sql, allowed_dept_ids=CTE_FIX_DEPT_IDS
+    )
+    assert leak_result.ok is False, "内层 CTE 名泄漏到外层，必须按物理表拒绝"
+    assert CODES.CODE_UNAUTHORIZED_TABLE in _viol_codes(leak_result.violations)
+
+
+def test_r8_recursive_cte_is_rejected_with_plain_chinese_message() -> None:
+    """R8：``WITH RECURSIVE`` 一律拒绝（Fail-Closed），文案通俗中文、无技术细节。"""
+    sql = "WITH RECURSIVE v AS (SELECT dept_id FROM v) SELECT dept_id FROM v"
+    result = _cte_fix_gate({"bisheng"}).validate_and_rewrite(
+        sql, allowed_dept_ids=CTE_FIX_DEPT_IDS
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    codes = _viol_codes(result.violations)
+    assert CODES.CODE_RECURSIVE_CTE in codes, result.violations
+    text = _viol_text(result.violations, CODES.CODE_RECURSIVE_CTE)
+    for fragment in ("RECURSIVE", "WITH", "CTE", "sqlglot", "AST", "Select"):
+        assert fragment not in text, f"递归查询提示泄漏技术细节 {fragment!r}：{text!r}"
+    assert result.violations and all("：" in item or ":" in item for item in result.violations)
