@@ -33,6 +33,15 @@ describe('校验输入区', () => {
     expect(disabledAttrCount(html)).toBe(3);
   });
 
+  it('占位示例是一条能通过门禁的 SQL 语句（原为自然语言句子，照抄必被拦截）', () => {
+    const html = renderToStaticMarkup(
+      <QueryPanel value="" busy={false} onChange={noop} onValidate={noop} onClear={noop} />,
+    );
+    expect(html).toContain('SELECT');
+    expect(html).toContain('FROM');
+    expect(html).not.toContain('统计今年各专业所新签合同额');
+  });
+
   it('注入的值渲染进输入框', () => {
     const html = renderToStaticMarkup(
       <QueryPanel value="合成语句" busy={false} onChange={noop} onValidate={noop} onClear={noop} />,

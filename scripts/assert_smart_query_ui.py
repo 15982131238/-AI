@@ -89,6 +89,8 @@ REQUIRED_FILES: tuple[str, ...] = (
     "apps/smart-query-ui/src/components/QueryPanel.tsx",
     "apps/smart-query-ui/src/components/ResultPanel.tsx",
     "apps/smart-query-ui/src/components/NoticeBanner.tsx",
+    "apps/smart-query-ui/src/components/AuthNotice.tsx",
+    "apps/smart-query-ui/src/components/AuthNotice.test.tsx",
     "apps/smart-query-ui/src/components/TopBar.test.tsx",
     "apps/smart-query-ui/src/components/QueryPanel.test.tsx",
     "apps/smart-query-ui/src/components/ResultPanel.test.tsx",
@@ -190,6 +192,39 @@ RESULT_PANEL_REQUIRED_TEXTS: tuple[str, ...] = ("校验结论", "已拦截", "�
 # 无权访问固定中文提示（红线 5：未登录/无权限不显示英文报错/堆栈）
 DENIED_REQUIRED_TEXTS: tuple[str, ...] = ("无权访问", "您没有权限使用安全问数，请联系管理员开通")
 
+# 登录失效固定中文提示（F3：401 与 403 必须分别处理，登录过期不得引导去「联系管理员开通」）
+UNAUTHENTICATED_REQUIRED_TEXTS: tuple[str, ...] = ("登录已失效", "请返回工作台重新登录后再使用本页面")
+
+# 鉴权提示页组件（两套文案的唯一出处；页面层只引用它）
+AUTH_NOTICE_REL = "apps/smart-query-ui/src/components/AuthNotice.tsx"
+
+# F4：语句输入框的占位示例必须是**能通过门禁的 SQL 语句**（原为自然语言句子，
+# 用户照抄必被拦截）。该示例按后端口径必然含视图名与列名（技术内容），且该页
+# 按契约 K3 本就展示规范化 SQL；故对「文案零技术术语」扫描做**逐字定点豁免**：
+# 仅豁免下方这一条被裁决的示例语句，其余任何视图名 / 蛇形命名仍零容忍。
+# 豁免以逐字常量实现（非通配、非正则放宽），并在 Q 分区做正向断言：
+# 占位示例必须逐字等于该常量，且旧的自然语言示例必须零残留。
+SANCTIONED_PLACEHOLDER_EXAMPLE = (
+    "例如：SELECT dept_id, COUNT(*) AS cnt FROM v_jty_contract_summary GROUP BY dept_id"
+)
+#: 旧的自然语言占位示例（F4 修复后必须零残留）
+OLD_NL_PLACEHOLDER = "例如：统计今年各专业所新签合同额"
+#: 401（未登录）固定中文提示
+UNAUTHENTICATED_TITLE = "登录已失效"
+UNAUTHENTICATED_DESCRIPTION = "请返回工作台重新登录后再使用本页面"
+#: 403（无权限）固定中文提示（沿用本应用既有文案）
+DENIED_TITLE = "无权访问"
+DENIED_DESCRIPTION = "您没有权限使用安全问数，请联系管理员开通"
+
+#: 语句输入区组件（占位示例载体）
+QUERY_PANEL_REL = "apps/smart-query-ui/src/components/QueryPanel.tsx"
+
+#: 401 / 403 必须映射为两类不同的鉴权错误（不得合并为 denied）
+AUTH_401_OK_RE = re.compile(r"status\s*===\s*401\s*\)\s*\{[^}]*'unauthenticated'")
+AUTH_403_OK_RE = re.compile(r"status\s*===\s*403\s*\)\s*\{[^}]*'denied'")
+AUTH_401_WRONG_RE = re.compile(r"status\s*===\s*401\s*\)\s*\{[^}]*'denied'")
+AUTH_403_WRONG_RE = re.compile(r"status\s*===\s*403\s*\)\s*\{[^}]*'unauthenticated'")
+
 # 后端线格式字段名只允许出现在请求出入口层（组件层一律消费领域模型）
 WIRE_FIELD_TOKENS: tuple[str, ...] = ("violations", "safe_sql")
 
@@ -263,6 +298,15 @@ def ui_layer_files(app_dir: Path) -> list[Path]:
     ]
 
 
+def ui_layer_rel_list(app_dir: Path) -> list[str]:
+    """用户可见层文件的仓库相对路径清单（相对仓库根；用于定点豁免的唯一载体校验）。"""
+    repo_root = app_dir.parent.parent
+    return [
+        path.resolve().relative_to(repo_root.resolve()).as_posix()
+        for path in ui_layer_files(app_dir)
+    ]
+
+
 class Failures:
     """断言失败收集器（并打印逐项 PASS/FAIL）。"""
 
@@ -311,16 +355,21 @@ def find_font_violations(code: str) -> list[str]:
 
 
 def find_ui_term_hits(code: str) -> list[str]:
-    """用户可见面技术术语命中清单（高信号词表 + 蛇形命名 + 直连请求形态）。"""
+    """用户可见面技术术语命中清单（高信号词表 + 蛇形命名 + 直连请求形态）。
+
+    F4 定点豁免：被裁决的占位示例语句（SANCTIONED_PLACEHOLDER_EXAMPLE）逐字替换为
+    占位记号后再扫描——该语句是唯一允许出现的视图名/原始列名载体，其余仍零容忍。
+    """
+    scan_text = code.replace(SANCTIONED_PLACEHOLDER_EXAMPLE, "<SANCTIONED_PLACEHOLDER_EXAMPLE>")
     found: list[str] = []
     for token in UI_BANNED_TOKENS:
-        if token in code:
+        if token in scan_text:
             found.append(f"词「{token}」")
-    for match in UI_SNAKE_RE.finditer(code):
+    for match in UI_SNAKE_RE.finditer(scan_text):
         found.append(f"蛇形命名「{match.group(0)}」")
-    if VALIDATE_WORD_RE.search(code):
+    if VALIDATE_WORD_RE.search(scan_text):
         found.append("独立技术词「validate」（驼峰连写标识符不算）")
-    if "fetch(" in code:
+    if "fetch(" in scan_text:
         found.append("组件层直连请求 fetch(")
     return found
 
@@ -354,8 +403,13 @@ def check_wire_field_leak(code: str) -> list[str]:
 
 
 def check_denied_texts(app_tsx_code: str) -> list[str]:
-    """无权访问固定中文提示缺失清单（红线 5）。"""
+    """无权访问（403）固定中文提示缺失清单（红线 5）。"""
     return [text for text in DENIED_REQUIRED_TEXTS if text not in app_tsx_code]
+
+
+def check_unauthenticated_texts(notice_code: str) -> list[str]:
+    """登录失效（401）固定中文提示缺失清单（F3：401 与 403 必须分别处理）。"""
+    return [text for text in UNAUTHENTICATED_REQUIRED_TEXTS if text not in notice_code]
 
 
 def find_banned_artifacts_fs(app_dir: Path) -> list[str]:
@@ -627,6 +681,8 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
     # ------------------------------------------------------------------
     fails.section("N. 中文界面（页面主体为安全问数中文文案）")
     app_tsx = app_dir / "src" / "App.tsx"
+    notice_tsx = root / AUTH_NOTICE_REL
+    notice_code = read_text(notice_tsx) if notice_tsx.is_file() else ""
     if app_tsx.is_file():
         app_code = read_text(app_tsx)
         for word in ("安全校验", "安全问数"):
@@ -635,11 +691,17 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
                 "SQM-N14-CHINESE-UI",
                 f"src/App.tsx 必须包含中文界面词「{word}」",
             )
-        for missing in check_denied_texts(app_code):
+        for missing in check_denied_texts(app_code + notice_code):
             fails.check(
                 False,
                 "SQM-N14-DENIED-TEXT",
                 f"未登录/无权限固定中文提示缺失（红线 5）：「{missing}」",
+            )
+        for missing in check_unauthenticated_texts(app_code + notice_code):
+            fails.check(
+                False,
+                "SQM-N14-UNAUTHENTICATED-TEXT",
+                f"登录失效固定中文提示缺失（F3）：「{missing}」",
             )
     else:
         fails.check(False, "SQM-A01-FILE-MISSING", "src/App.tsx 不存在")
@@ -683,6 +745,82 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
             "SQM-P16-WIRE-FIELD-LEAK",
             f"页面层不得出现后端线格式字段名（只允许在请求出入口层）：{app_leaks}",
         )
+
+    # ------------------------------------------------------------------
+    fails.section("Q. 401/403 分别处理与占位示例契约（F3 / F4）")
+    sq_api = app_dir / "src" / "lib" / "api.ts"
+    if sq_api.is_file():
+        sq_api_code = code_of(sq_api)
+        fails.check(
+            AUTH_401_OK_RE.search(sq_api_code) is not None,
+            "SQM-Q17-AUTH-401-UNAUTHENTICATED",
+            "src/lib/api.ts 必须把 401 映射为 'unauthenticated'（登录已失效）",
+        )
+        fails.check(
+            AUTH_403_OK_RE.search(sq_api_code) is not None,
+            "SQM-Q17-AUTH-403-DENIED",
+            "src/lib/api.ts 必须把 403 映射为 'denied'（无权访问）",
+        )
+        fails.check(
+            AUTH_401_WRONG_RE.search(sq_api_code) is None,
+            "SQM-Q17-AUTH-401-NOT-DENIED",
+            "src/lib/api.ts 的 401 分支不得映射为 'denied'（登录过期不得引导去联系管理员开通）",
+        )
+        fails.check(
+            AUTH_403_WRONG_RE.search(sq_api_code) is None,
+            "SQM-Q17-AUTH-403-NOT-UNAUTHENTICATED",
+            "src/lib/api.ts 的 403 分支不得映射为 'unauthenticated'",
+        )
+    else:
+        fails.check(False, "SQM-A01-FILE-MISSING", "src/lib/api.ts 不存在")
+    # F3：鉴权提示页两套固定中文文案（401 / 403 互不相同）
+    sq_notice = root / AUTH_NOTICE_REL
+    if sq_notice.is_file():
+        notice_code = read_text(sq_notice)
+        for text in (UNAUTHENTICATED_TITLE, UNAUTHENTICATED_DESCRIPTION, DENIED_TITLE, DENIED_DESCRIPTION):
+            fails.check(
+                text in notice_code,
+                "SQM-Q17-AUTH-NOTICE-TEXT",
+                f"{AUTH_NOTICE_REL} 必须含鉴权固定中文文案「{text}」",
+            )
+        fails.check(
+            UNAUTHENTICATED_DESCRIPTION != DENIED_DESCRIPTION,
+            "SQM-Q17-AUTH-NOTICE-DISTINCT",
+            "401 与 403 的提示文案必须不同",
+        )
+    else:
+        fails.check(False, "SQM-A01-FILE-MISSING", f"{AUTH_NOTICE_REL} 不存在")
+    # F4：占位示例必须是被裁决的合法 SQL 示例；旧的自然语言示例零残留
+    query_panel = root / QUERY_PANEL_REL
+    if query_panel.is_file():
+        panel_text = read_text(query_panel)
+        fails.check(
+            SANCTIONED_PLACEHOLDER_EXAMPLE in panel_text,
+            "SQM-Q17-PLACEHOLDER-SQL-EXAMPLE",
+            f"{QUERY_PANEL_REL} 的占位示例必须逐字等于被裁决的合法查询语句",
+        )
+        fails.check(
+            OLD_NL_PLACEHOLDER not in panel_text,
+            "SQM-Q17-PLACEHOLDER-NL-GONE",
+            f"{QUERY_PANEL_REL} 不得残留旧的自然语言占位示例",
+        )
+        # 定点豁免只允许这一处载体：视图名不得扩散到其他可见面文件
+        other_hits = [
+            rel
+            for rel, path in (
+                (rel, root / rel)
+                for rel in ui_layer_rel_list(app_dir)
+            )
+            if path.is_file() and rel != QUERY_PANEL_REL
+            and SANCTIONED_PLACEHOLDER_EXAMPLE in read_text(path)
+        ]
+        fails.check(
+            not other_hits,
+            "SQM-Q17-PLACEHOLDER-ONLY-ONE-PLACE",
+            f"被豁免的示例语句只允许出现在 {QUERY_PANEL_REL}，其他可见面文件出现即违规：{other_hits}",
+        )
+    else:
+        fails.check(False, "SQM-A01-FILE-MISSING", f"{QUERY_PANEL_REL} 不存在")
 
     return fails.items
 
@@ -760,9 +898,13 @@ CANARY_SKELETON: dict[str, str] = {
     "apps/smart-query-ui/src/App.test.tsx": "export {};\n",
     # ---- 顶栏：缺「返回工作台」按钮契约（O15）----
     "apps/smart-query-ui/src/components/TopBar.tsx": "export const bar = 1;\n",
-    # ---- 输入区：缺「安全校验」「清空」按钮契约 + 技能执行面词（O15/G07）----
+    # ---- 鉴权提示页：缺两套固定中文文案（Q17）----
+    "apps/smart-query-ui/src/components/AuthNotice.tsx": "export const notice = 1;\n",
+    "apps/smart-query-ui/src/components/AuthNotice.test.tsx": "export {};\n",
+    # ---- 输入区：缺「安全校验」「清空」按钮契约 + 技能执行面词 + 旧自然语言占位示例（O15/G07/Q17）----
     "apps/smart-query-ui/src/components/QueryPanel.tsx": (
         "export const panel = '运行技能面板';\n"
+        "export const old = '例如：统计今年各专业所新签合同额';\n"
     ),
     # ---- 结果区：缺结果区契约文案 + 线格式字段名泄漏（P16）----
     "apps/smart-query-ui/src/components/ResultPanel.tsx": (
@@ -802,6 +944,7 @@ CANARY_EXPECTED_FINGERPRINTS: tuple[str, ...] = (
     "SQM-N14",  # 页面缺中文界面词 + 缺无权固定中文提示
     "SQM-O15",  # 按钮契约缺失（安全校验/清空/返回工作台/关闭）
     "SQM-P16",  # 结果区契约缺失 + 线格式字段名泄漏
+    "SQM-Q17",  # 401/403 两类鉴权区分 + 占位示例为合法 SQL
 )
 
 

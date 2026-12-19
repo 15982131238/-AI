@@ -670,3 +670,101 @@ def test_new_dangerous_functions_blocked(k4_gate: SQLSecurityGate, call: str) ->
     assert result.ok is False, f"危险函数未被拦截: {call}"
     assert result.safe_sql is None
     assert CODES.CODE_DANGEROUS_FUNC in _viol_codes(result.violations)
+
+
+# ---------------------------------------------------------------------------
+# F6：用户可见文案不得泄漏内部细节
+#   （解析异常原文 / 语法树类名 / 终端转义序列 / 用户语句回显）
+#   背景：问数页是「领导专属」，最常见路径是照输入框示例输入；
+#   基线实现把 sqlglot 的异常原文与 AST 类名直接拼进用户可见文案。
+# ---------------------------------------------------------------------------
+#: 解析类文案中禁止出现的内部细节（英文异常原文 / 异常类名 / 转义序列 / 语句片段）
+FORBIDDEN_IN_PARSE_MESSAGE: tuple[str, ...] = (
+    "ParseError",
+    "TokenError",
+    "SqlglotError",
+    "Invalid expression",
+    "Unexpected token",
+    "Line ",
+    "\x1b",          # chr(27)：终端转义序列起始符
+    "dept_id",       # 用户语句片段回显
+    "COUNT",        # 用户语句片段回显
+    "例如",          # 用户照抄的占位前缀
+)
+#: 非查询根文案中禁止出现的语法树类名（按大小写敏感逐项核对）
+FORBIDDEN_IN_ROOT_MESSAGE: tuple[str, ...] = (
+    "Column",
+    "Select",
+    "Union",
+    "Intersect",
+    "Except",
+    "Table",
+    "Expression",
+    "Literal",
+    "今天",          # 用户输入片段回显
+)
+#: 写节点文案中禁止出现的语法树类名
+FORBIDDEN_IN_WRITE_MESSAGE: tuple[str, ...] = (
+    "Delete",
+    "Insert",
+    "Update",
+    "Drop",
+    "Create",
+    "Grant",
+    "DELETE",        # 用户输入片段回显
+)
+
+
+def _viol_text(violations: list[str], code: str) -> str:
+    """取出指定违规码对应的中文文案（去掉 ``CODE: `` 前缀，避免前缀自身干扰断言）。"""
+    for item in violations:
+        head, _, tail = item.partition(":")
+        if head == code:
+            return tail.strip()
+    raise AssertionError(f"未找到违规码 {code}，实际违规项：{violations}")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT dept_id COUNT(*) FROM v_jty_contract_summary",
+        "例如：SELECT dept_id, COUNT(*) FROM v_jty_contract_summary GROUP BY dept_id",
+    ],
+    ids=["missing-comma", "placeholder-prefix"],
+)
+def test_parse_violation_message_hides_internal_details(
+    gate: SQLSecurityGate, sql: str
+) -> None:
+    """语法手误 / 照抄占位前缀：E_PARSE 文案不得含异常原文、转义序列与语句回显。"""
+    result = gate.validate_and_rewrite(sql, allowed_dept_ids=None)
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_PARSE in _viol_codes(result.violations)
+    text = _viol_text(result.violations, CODES.CODE_PARSE)
+    for fragment in FORBIDDEN_IN_PARSE_MESSAGE:
+        assert fragment not in text, f"解析提示泄漏内部细节 {fragment!r}：{text!r}"
+
+
+def test_non_select_root_message_hides_ast_class_name(gate: SQLSecurityGate) -> None:
+    """自然语言一句话：E_NON_SELECT_ROOT 文案不得含语法树类名。"""
+    result = gate.validate_and_rewrite("今天天气怎么样", allowed_dept_ids=None)
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_NON_SELECT_ROOT in _viol_codes(result.violations)
+    text = _viol_text(result.violations, CODES.CODE_NON_SELECT_ROOT)
+    for fragment in FORBIDDEN_IN_ROOT_MESSAGE:
+        assert fragment not in text, f"根节点提示泄漏内部细节 {fragment!r}：{text!r}"
+
+
+def test_write_node_message_hides_ast_class_name(gate: SQLSecurityGate) -> None:
+    """含写入节点的语句：E_WRITE_NODE 文案不得含节点类名。"""
+    result = gate.validate_and_rewrite(
+        "WITH x AS (DELETE FROM v_jty_audit_events) SELECT dept_id FROM x",
+        allowed_dept_ids=None,
+    )
+    assert result.ok is False
+    assert result.safe_sql is None
+    assert CODES.CODE_WRITE_NODE in _viol_codes(result.violations)
+    text = _viol_text(result.violations, CODES.CODE_WRITE_NODE)
+    for fragment in FORBIDDEN_IN_WRITE_MESSAGE:
+        assert fragment not in text, f"写节点提示泄漏内部细节 {fragment!r}：{text!r}"

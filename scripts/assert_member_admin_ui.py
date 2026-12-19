@@ -93,6 +93,9 @@ REQUIRED_FILES: tuple[str, ...] = (
     "apps/member-admin-ui/src/components/ConfirmDialog.tsx",
     "apps/member-admin-ui/src/components/ImportWizardModal.tsx",
     "apps/member-admin-ui/src/components/ImportWizardModal.test.tsx",
+    "apps/member-admin-ui/src/components/AuthNotice.tsx",
+    "apps/member-admin-ui/src/components/__tests__/AuthNotice.test.tsx",
+    "apps/member-admin-ui/src/components/__tests__/MemberTable.test.tsx",
     "scripts/assert_member_admin_ui.py",
 )
 
@@ -160,8 +163,49 @@ RAW_ROLE_RENDER_RE = re.compile(r"\{\s*row\s*\.\s*role\s*\}")
 ROLE_FALLBACK_MARK = "未知角色"
 ROLE_GUARD_TARGET_REL = "apps/member-admin-ui/src/components/ImportWizardModal.tsx"
 
+# ---------------------------------------------------------------------------
+# F3：401（未登录）与 403（无权限）必须区分为两类鉴权错误
+# （登录过期不得被引导去「联系管理员开通」；契约 K3 + 冒烟清单 S2-6/S2-7）
+# ---------------------------------------------------------------------------
+#: 401 分支必须映射为 unauthenticated（分支体内不得出现 denied）
+AUTH_401_OK_RE = re.compile(r"status\s*===\s*401\s*\)\s*\{[^}]*'unauthenticated'")
+AUTH_401_WRONG_RE = re.compile(r"status\s*===\s*401\s*\)\s*\{[^}]*'denied'")
+#: 403 分支必须映射为 denied（分支体内不得出现 unauthenticated）
+AUTH_403_OK_RE = re.compile(r"status\s*===\s*403\s*\)\s*\{[^}]*'denied'")
+AUTH_403_WRONG_RE = re.compile(r"status\s*===\s*403\s*\)\s*\{[^}]*'unauthenticated'")
+
+#: 两类鉴权错误的固定中文文案（401 / 403 各一套，不得混用）
+AUTH_401_TITLE = "登录已失效"
+AUTH_401_DESCRIPTION = "请返回工作台重新登录后再使用本页面"
+AUTH_403_TITLE = "无权访问"
+AUTH_403_DESCRIPTION = "您没有权限查看此页面，请联系管理员开通"
+
+#: 鉴权提示页组件（两套文案的唯一出处）
+AUTH_NOTICE_REL = "apps/member-admin-ui/src/components/AuthNotice.tsx"
+
+# ---------------------------------------------------------------------------
+# F1：后端成员记录邮箱可为空（MemberRecord.email: str | None），
+# 映射边界必须把 null 归一为空串（组件层类型保持非空字符串）
+# ---------------------------------------------------------------------------
+#: 线格式 email 字段必须声明为可空
+NULLABLE_EMAIL_RE = re.compile(r"email\s*:\s*string\s*\|\s*null")
+#: 映射边界必须做空值归一（null → 空串）
+EMAIL_NORMALIZE_RE = re.compile(r"email\s*:\s*wire\.email\s*\?\?")
+
+# ---------------------------------------------------------------------------
+# F2：下载导入模板的请求 URL 必须逐字等于后端真实路由
+# （后端 admin_members.py: ROUTER_PREFIX='/v1/admin/members' + @router.get("/members/import-template")）
+# ---------------------------------------------------------------------------
+#: 正确的端点路径（网关前缀 /ext-api 之外的部分）
+IMPORT_TEMPLATE_PATH = "/members/import-template"
+#: 错误形态（漏一段 /members）：出现即判失败（注意它不是正确形态的子串，
+#: 正确形态为 "/members/import-template"，此处匹配的是 "/import-template" 紧跟 BASE 的形态）
+IMPORT_TEMPLATE_PATH_WRONG_RE = re.compile(r"\$\{BASE\}/import-template")
+
 SCAN_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".css", ".html", ".json", ".svg"}
 SKIP_DIR_NAMES = {"node_modules", "dist", ".git", ".vite", "coverage"}
+#: 测试文件识别：*.test.* / *.spec.*（同 assert_smart_query_ui.py 口径）
+TEST_FILE_NAME_RE = re.compile(r"\.(test|spec)\.(ts|tsx|js|jsx|mts|cts)$", re.I)
 BANNED_ARTIFACT_DIRS = ("node_modules", "dist")
 BANNED_ARTIFACT_FILES = ("pnpm-lock.yaml", "package-lock.json", "yarn.lock")
 BANNED_TRACKED_SEGMENTS = BANNED_ARTIFACT_DIRS + BANNED_ARTIFACT_FILES
@@ -201,6 +245,23 @@ def iter_source_files(app_dir: Path):
             path = Path(current) / name
             if path.suffix.lower() in SCAN_SUFFIXES:
                 yield path
+
+
+def is_test_file(path: Path) -> bool:
+    """测试文件 / 测试夹具：__tests__/ 目录下，或文件名为 *.test.* / *.spec.*。"""
+    return "__tests__" in path.parts or TEST_FILE_NAME_RE.search(path.name) is not None
+
+
+def iter_deploy_source_files(app_dir: Path):
+    """部署面源码文件（排除测试文件：请求路径前缀等断言只针对部署面）。
+
+    与 assert_smart_query_ui.py / assert_ops_dashboard_ui.py 同口径：测试文件中的
+    接口路径字面量属「契约断言的期望值」，不是部署面代码，不受技术路径禁令约束。
+    """
+    for path in iter_source_files(app_dir):
+        if is_test_file(path):
+            continue
+        yield path
 
 
 def ui_layer_files(app_dir: Path) -> list[Path]:
@@ -437,7 +498,7 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
     fails.section("H. 请求路径前缀（K2：/ext-api/v1/admin/members，且只允许在出入口层）")
     api_hits = 0
     fetch_problems: list[str] = []
-    for path in iter_source_files(app_dir):
+    for path in iter_deploy_source_files(app_dir):
         rel = path.relative_to(root).as_posix()
         hits = check_fetch_prefix(code_of(path), rel)
         if rel in API_LAYER_RELS:
@@ -569,6 +630,75 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
     else:
         fails.check(False, "MEM-A01-FILE-MISSING", "ImportWizardModal.tsx 不存在（角色列守卫无目标）")
 
+    # ------------------------------------------------------------------
+    fails.section("P. 鉴权两类区分、邮箱可空归一、下载模板端点（F1/F2/F3）")
+    api_ts = app_dir / "src" / "lib" / "api.ts"
+    if api_ts.is_file():
+        api_code = code_of(api_ts)
+        # F3：401（未登录）与 403（无权限）必须区分为两类鉴权错误
+        fails.check(
+            AUTH_401_OK_RE.search(api_code) is not None,
+            "MEM-P16-AUTH-401-UNAUTHENTICATED",
+            "api.ts 必须把 401 映射为 'unauthenticated'（登录已失效）",
+        )
+        fails.check(
+            AUTH_403_OK_RE.search(api_code) is not None,
+            "MEM-P16-AUTH-403-DENIED",
+            "api.ts 必须把 403 映射为 'denied'（无权访问）",
+        )
+        fails.check(
+            AUTH_401_WRONG_RE.search(api_code) is None,
+            "MEM-P16-AUTH-401-NOT-DENIED",
+            "api.ts 的 401 分支不得映射为 'denied'（登录过期不得被引导去联系管理员开通）",
+        )
+        fails.check(
+            AUTH_403_WRONG_RE.search(api_code) is None,
+            "MEM-P16-AUTH-403-NOT-UNAUTHENTICATED",
+            "api.ts 的 403 分支不得映射为 'unauthenticated'",
+        )
+        # F1：后端成员记录邮箱可为空，映射边界必须归一为空串
+        fails.check(
+            NULLABLE_EMAIL_RE.search(api_code) is not None,
+            "MEM-P17-EMAIL-NULLABLE-WIRE",
+            "api.ts 的线格式 email 字段必须声明为可空（string | null）",
+        )
+        fails.check(
+            EMAIL_NORMALIZE_RE.search(api_code) is not None,
+            "MEM-P17-EMAIL-NULL-NORMALIZE",
+            "api.ts 的 mapMemberItem 必须把 null 邮箱归一为空串（组件层类型保持非空）",
+        )
+        # F2：下载导入模板的端点必须逐字等于后端真实路由
+        fails.check(
+            IMPORT_TEMPLATE_PATH in api_code,
+            "MEM-P18-IMPORT-TEMPLATE-PATH",
+            f"api.ts 下载模板端点必须含 {IMPORT_TEMPLATE_PATH}（后端 @router.get(\"/members/import-template\")）",
+        )
+        fails.check(
+            IMPORT_TEMPLATE_PATH_WRONG_RE.search(api_code) is None,
+            "MEM-P18-IMPORT-TEMPLATE-PATH-WRONG",
+            "api.ts 不得使用 ${BASE}/import-template（漏一段 /members，必然 404）",
+        )
+    else:
+        fails.check(False, "MEM-A01-FILE-MISSING", "src/lib/api.ts 不存在")
+
+    # F3：鉴权提示页两套固定中文文案（401 / 403 互不相同）
+    auth_notice = root / AUTH_NOTICE_REL
+    if auth_notice.is_file():
+        notice_code = read_text(auth_notice)
+        for text in (AUTH_401_TITLE, AUTH_401_DESCRIPTION, AUTH_403_TITLE, AUTH_403_DESCRIPTION):
+            fails.check(
+                text in notice_code,
+                "MEM-P19-AUTH-NOTICE-TEXT",
+                f"{AUTH_NOTICE_REL} 必须含鉴权固定中文文案「{text}」",
+            )
+        fails.check(
+            AUTH_401_DESCRIPTION != AUTH_403_DESCRIPTION,
+            "MEM-P19-AUTH-NOTICE-DISTINCT",
+            "401 与 403 的提示文案必须不同",
+        )
+    else:
+        fails.check(False, "MEM-A01-FILE-MISSING", f"{AUTH_NOTICE_REL} 不存在")
+
     return fails.items
 
 
@@ -666,6 +796,10 @@ CANARY_SKELETON: dict[str, str] = {
         "export const BadCell = () => <td>{ row.role }</td>;\n"
     ),
     "apps/member-admin-ui/src/components/ImportWizardModal.test.tsx": "export {};\n",
+    # ---- 鉴权提示页与新增单测（无 401/403 两类文案 → 触发 MEM-P19）----
+    "apps/member-admin-ui/src/components/AuthNotice.tsx": "export const notice = 1;\n",
+    "apps/member-admin-ui/src/components/__tests__/AuthNotice.test.tsx": "export {};\n",
+    "apps/member-admin-ui/src/components/__tests__/MemberTable.test.tsx": "export {};\n",
     "apps/member-admin-ui/src/vite-env.d.ts": '/// <reference types="vite/client" />\n',
     "apps/member-admin-ui/public/favicon.svg": (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"></svg>\n'
@@ -693,6 +827,10 @@ CANARY_EXPECTED_FINGERPRINTS: tuple[str, ...] = (
     "MEM-M13",  # vite base 错误
     "MEM-N14",  # 页面缺中文界面词
     "MEM-O15",  # 导入预检角色列裸键渲染 + 缺「未知角色」兜底
+    "MEM-P16",  # 401/403 两类鉴权区分
+    "MEM-P17",  # 邮箱可空归一
+    "MEM-P18",  # 下载模板端点路径
+    "MEM-P19",  # 鉴权固定中文提示两套文案
 )
 
 

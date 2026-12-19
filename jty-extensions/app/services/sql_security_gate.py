@@ -68,6 +68,24 @@ CODE_DANGEROUS_FUNC = "E_DANGEROUS_FUNC"
 CODE_EMPTY_DEPT_SCOPE = "E_EMPTY_DEPT_SCOPE"
 
 # ---------------------------------------------------------------------------
+# 用户可见文案（固定中文，F6）
+#
+# 问数页是「领导专属」页面，最常见路径是照输入框里的示例输入；
+# 基线实现把 sqlglot 的异常原文（含终端转义序列与语句回显）和 AST 类名
+# 直接拼进用户可见文案，属内部细节泄漏。此处集中收敛为三条固定中文：
+#   * 通俗可行动：说明「怎么改」而不是「解析器报了什么」；
+#   * 不含英文异常原文 / 语法树类名 / 终端转义序列；
+#   * 不回显用户语句。
+# 违规码与判定逻辑不受影响（文案仅在违规码之后附加）。
+# ---------------------------------------------------------------------------
+MESSAGE_PARSE = (
+    "SQL 语句无法识别，请检查语法后重试"
+    "（本页面只接受一条查询语句，可参照输入框中的示例，示例前的说明文字不需要输入）"
+)
+MESSAGE_NON_SELECT_ROOT = "仅允许只读查询语句，不接受其它类型的语句"
+MESSAGE_WRITE_NODE = "语句中包含不允许的写入、删除或结构变更操作"
+
+# ---------------------------------------------------------------------------
 # 禁止的写 / DDL / 锁 / 事务节点（派单 K1 逐字清单；属性缺失时自动跳过，
 # 保证跨 sqlglot 小版本的前向兼容）
 # ---------------------------------------------------------------------------
@@ -210,11 +228,13 @@ class SQLSecurityGate:
             statements = [
                 s for s in sqlglot.parse(raw_sql, read=self.dialect) if s is not None
             ]
-        except (SqlglotError, RecursionError) as exc:
+        except (SqlglotError, RecursionError):
+            # F6：用户可见文案不得含解析器异常原文、终端转义序列或语句回显；
+            # 违规码与 Fail-Closed 行为不变（内部细节仅供服务端排查，不入文案）。
             return GateResult(
                 False,
                 None,
-                [f"{CODE_PARSE}: SQL 语法解析失败: {exc}"],
+                [f"{CODE_PARSE}: {MESSAGE_PARSE}"],
                 [],
             )
 
@@ -231,22 +251,19 @@ class SQLSecurityGate:
 
         # -- 3) 只读根节点 --------------------------------------------------
         if not isinstance(ast, _ALLOWED_ROOT_TYPES):
+            # F6：不向用户暴露语法树类名（如 Column）
             return GateResult(
                 False,
                 None,
-                [
-                    f"{CODE_NON_SELECT_ROOT}: 仅允许只读 SELECT/集合查询，"
-                    f"拒绝 {type(ast).__name__}"
-                ],
+                [f"{CODE_NON_SELECT_ROOT}: {MESSAGE_NON_SELECT_ROOT}"],
                 [],
             )
 
         # -- 4) 全树写节点（含 CTE 隐藏写）与 NATURAL JOIN -------------------
         for node in ast.walk():
             if isinstance(node, FORBIDDEN_NODE_TYPES):
-                violations.append(
-                    f"{CODE_WRITE_NODE}: 检测到禁止的语法节点: {type(node).__name__}"
-                )
+                # F6：不向用户暴露语法树节点类名（如 Delete）
+                violations.append(f"{CODE_WRITE_NODE}: {MESSAGE_WRITE_NODE}")
             if isinstance(node, exp.Join):
                 method = node.args.get("method")
                 if method and "NATURAL" in str(method).upper():

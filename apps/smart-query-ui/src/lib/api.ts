@@ -8,7 +8,7 @@
  * - 技术路径与后端线格式字段名（ok / violations / safe_sql）只允许出现在本文件；
  *   组件层一律消费映射后的领域模型与中文文案，用户可见面零技术术语（ui-spec §6-8）；
  * - 后端英文报文一律不透出：非 2xx 状态一律映射为固定中文话术
- *   （含 401/403 统一转无权访问提示，红线 5）；
+ *   （401 与 403 区分为两类：登录已失效 / 无权访问，红线 5）；
  * - 拦截原因为门禁中文说明（形如「E_XXX: 中文原因」），展示前剥离技术前缀码，
  *   只呈现通俗中文原因（stripViolationCode 纯函数，供单测覆盖）。
  */
@@ -32,7 +32,16 @@ export interface ValidateResult {
  * 错误模型：组件层只消费 ApiError.message（中文），永不接触原始报文
  * ------------------------------------------------------------------------- */
 
-export type ApiErrorKind = 'denied' | 'business' | 'server' | 'network';
+/**
+ * 错误类别：
+ * - `unauthenticated`：401 未登录 / 会话已失效 → 固定「登录已失效」提示页；
+ * - `denied`：403 已登录但无权限 → 固定「无权访问」提示页。
+ * 两者必须区分（登录过期不得被引导去「联系管理员开通」）。
+ */
+export type ApiErrorKind = 'unauthenticated' | 'denied' | 'business' | 'server' | 'network';
+
+/** 401 / 403 两类鉴权错误的种类（页面据此选择固定中文提示页）。 */
+export type AuthFailureKind = 'unauthenticated' | 'denied';
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
@@ -48,6 +57,7 @@ export class ApiError extends Error {
 }
 
 const DENIED_MESSAGE = '您没有使用安全问数的权限，请联系管理员开通';
+const UNAUTHENTICATED_MESSAGE = '登录已失效';
 const SERVER_MESSAGE = '服务暂时不可用，请稍后重试';
 const NETWORK_MESSAGE = '网络连接异常，请检查网络后重试';
 const BUSINESS_FALLBACK_MESSAGE = '本次校验未能完成，请稍后重试';
@@ -70,9 +80,26 @@ function readErrorDetail(body: unknown): { code: string; message: string } | nul
   return { code, message };
 }
 
+/**
+ * 鉴权类错误判定（纯函数，供单测覆盖）：
+ * 401 → `unauthenticated`（登录已失效），403 → `denied`（无权访问）；
+ * 其余错误类别一律返回 null（按普通业务/服务错误处理）。
+ */
+export function authErrorKind(error: unknown): AuthFailureKind | null {
+  if (error instanceof ApiError) {
+    if (error.kind === 'unauthenticated' || error.kind === 'denied') {
+      return error.kind;
+    }
+  }
+  return null;
+}
+
 /** 状态码 → 统一中文错误（纯函数，供单测覆盖）。 */
 export function mapStatusToError(status: number, body: unknown): ApiError {
-  if (status === 401 || status === 403) {
+  if (status === 401) {
+    return new ApiError('unauthenticated', UNAUTHENTICATED_MESSAGE);
+  }
+  if (status === 403) {
     return new ApiError('denied', DENIED_MESSAGE);
   }
   if (status === 400) {

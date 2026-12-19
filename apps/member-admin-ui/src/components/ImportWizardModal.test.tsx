@@ -101,7 +101,7 @@ describe('角色键到中文名映射（纯函数）', () => {
 describe('导入向导整体（mock 请求层后的静态渲染）', () => {
   it('初始步为中文向导界面，不出现原始角色键', () => {
     const html = renderToStaticMarkup(
-      <ImportWizardModal roles={ROLES} onClose={() => {}} onDenied={() => {}} onFinished={() => {}} />,
+      <ImportWizardModal roles={ROLES} onClose={() => {}} onAuthFailure={() => {}} onFinished={() => {}} />,
     );
     expect(html).toContain('批量导入成员');
     expect(html).toContain('第 1 步 下载模板');

@@ -3,14 +3,12 @@ import {
   ABOUT_LABEL,
   ABOUT_LINES,
   ABOUT_TITLE,
-  BACK_TO_WORKBENCH_LABEL,
   EXPORT_LABEL,
-  PAGE_TITLE,
   TIME_RANGE_LABEL,
 } from '../lib/labels';
 import { TIME_RANGE_OPTIONS } from '../lib/types';
 import type { TimeRange } from '../lib/types';
-import { tokens } from '../theme/tokens';
+import { OpsHeaderShell } from './OpsHeaderShell';
 import { OpsSelect } from './OpsSelect';
 
 /**
@@ -99,29 +97,7 @@ export interface OpsTopBarProps {
 
 export function OpsTopBar({ timeRange, onTimeRangeChange, onExport, exportDisabled }: OpsTopBarProps) {
   return (
-    <header
-      className="jty-topbar flex items-center gap-2 px-3 sm:gap-3 sm:px-4"
-      style={{ height: tokens.headerHeight }}
-      data-testid="ops-topbar"
-    >
-      <a
-        href="/"
-        className="jty-topbar-link inline-flex shrink-0 items-center gap-1 rounded"
-        data-testid="ops-back-workbench"
-      >
-        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-          <path
-            d="M8.5 3 4.5 7l4 4"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-        <span className="hidden sm:inline">{BACK_TO_WORKBENCH_LABEL}</span>
-      </a>
-      <h1 className="jty-topbar-title min-w-0 truncate">{PAGE_TITLE}</h1>
+    <OpsHeaderShell testId="ops-topbar">
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <OpsAboutPopover />
         <label className="jty-topbar-label hidden sm:inline" htmlFor="ops-time-range">
@@ -144,7 +120,7 @@ export function OpsTopBar({ timeRange, onTimeRangeChange, onExport, exportDisabl
           {EXPORT_LABEL}
         </button>
       </div>
-    </header>
+    </OpsHeaderShell>
   );
 }
 
