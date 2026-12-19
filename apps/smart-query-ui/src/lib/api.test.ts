@@ -3,12 +3,13 @@
  * - 唯一端点：POST /ext-api/v1/smart-query/validate，请求体恰为 {"sql": string}；
  * - 线格式 {ok, violations, safe_sql} → 领域模型映射；
  * - 拦截原因技术前缀码剥离；
- * - 状态码 → 固定中文话术（401/403 统一无权提示，红线 5）。
+ * - 状态码 → 固定中文话术（401 登录已失效 / 403 无权访问，两类分别处理，红线 5）。
  * fetch 经 vi.stubGlobal 隔离，不发起真实请求。
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
+  authErrorKind,
   mapStatusToError,
   mapValidateResponse,
   stripViolationCode,
@@ -16,6 +17,7 @@ import {
 } from './api';
 
 const DENIED_TEXT = '您没有使用安全问数的权限，请联系管理员开通';
+const UNAUTHENTICATED_TEXT = '登录已失效';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -63,10 +65,19 @@ describe('线格式映射（mapValidateResponse）', () => {
 });
 
 describe('状态码 → 固定中文话术（mapStatusToError）', () => {
-  it('401/403 统一转无权提示', () => {
-    expect(mapStatusToError(401, null).kind).toBe('denied');
-    expect(mapStatusToError(401, null).message).toBe(DENIED_TEXT);
+  it('401（未登录）与 403（无权限）区分为两类鉴权错误', () => {
+    expect(mapStatusToError(401, null).kind).toBe('unauthenticated');
+    expect(mapStatusToError(401, null).message).toBe(UNAUTHENTICATED_TEXT);
+    expect(mapStatusToError(403, null).kind).toBe('denied');
     expect(mapStatusToError(403, null).message).toBe(DENIED_TEXT);
+    expect(mapStatusToError(401, null).message).not.toBe(mapStatusToError(403, null).message);
+  });
+
+  it('authErrorKind 判别两类鉴权错误，其余类别返回 null', () => {
+    expect(authErrorKind(mapStatusToError(401, null))).toBe('unauthenticated');
+    expect(authErrorKind(mapStatusToError(403, null))).toBe('denied');
+    expect(authErrorKind(mapStatusToError(400, null))).toBeNull();
+    expect(authErrorKind(new Error('普通错误'))).toBeNull();
   });
 
   it('400 业务错误取中文说明，缺说明兜底固定话术', () => {
@@ -131,10 +142,15 @@ describe('端点契约（validateQuery，fetch 打桩）', () => {
     });
   });
 
-  it('错误类型可判别（无权 → denied）', async () => {
+  it('错误类型可判别（401 → unauthenticated / 403 → denied）', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })));
     const error = await validateQuery('SELECT 1').catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(ApiError);
-    expect((error as ApiError).kind).toBe('denied');
+    expect((error as ApiError).kind).toBe('unauthenticated');
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 403 })));
+    const denied = await validateQuery('SELECT 1').catch((caught: unknown) => caught);
+    expect(denied).toBeInstanceOf(ApiError);
+    expect((denied as ApiError).kind).toBe('denied');
   });
 });

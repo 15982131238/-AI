@@ -173,3 +173,45 @@ def test_denied_texts_missing_detection() -> None:
     assert MODULE.check_denied_texts("") != []
     full = "无权访问\n您没有权限使用安全问数，请联系管理员开通"
     assert MODULE.check_denied_texts(full) == []
+
+
+# ---------------------------------------------------------------------------
+# F3：401（未登录）与 403（无权限）分别处理
+# ---------------------------------------------------------------------------
+def test_unauthenticated_texts_missing_detection() -> None:
+    """401 固定中文提示缺失必须被检出，且与 403 文案互不相同。"""
+    assert MODULE.check_unauthenticated_texts("") != []
+    full = "登录已失效\n请返回工作台重新登录后再使用本页面"
+    assert MODULE.check_unauthenticated_texts(full) == []
+    assert MODULE.UNAUTHENTICATED_REQUIRED_TEXTS != MODULE.DENIED_REQUIRED_TEXTS
+
+
+def test_auth_kind_separation_positive_and_negative() -> None:
+    """401 必须映射为 unauthenticated、403 必须映射为 denied，且不得交叉。"""
+    ok_401 = "if (status === 401) {\n    return new ApiError('unauthenticated', X);\n  }"
+    ok_403 = "if (status === 403) {\n    return new ApiError('denied', X);\n  }"
+    assert MODULE.AUTH_401_OK_RE.search(ok_401) is not None
+    assert MODULE.AUTH_403_OK_RE.search(ok_403) is not None
+    # 401 不得映射为 denied
+    wrong_401 = "if (status === 401) {\n    return new ApiError('denied', X);\n  }"
+    assert MODULE.AUTH_401_OK_RE.search(wrong_401) is None
+    assert MODULE.AUTH_401_WRONG_RE.search(wrong_401) is not None
+    # 403 不得映射为 unauthenticated
+    wrong_403 = "if (status === 403) {\n    return new ApiError('unauthenticated', X);\n  }"
+    assert MODULE.AUTH_403_OK_RE.search(wrong_403) is None
+    assert MODULE.AUTH_403_WRONG_RE.search(wrong_403) is not None
+
+
+# ---------------------------------------------------------------------------
+# F4：占位示例为被裁决的合法 SQL 示例；技术术语扫描对该示例逐字定点豁免
+# ---------------------------------------------------------------------------
+def test_sanctioned_placeholder_exempt_but_others_not() -> None:
+    """被裁决的占位示例不触发术语扫描；其余视图名 / 蛇形命名仍零容忍。"""
+    assert MODULE.find_ui_term_hits(f"const p = '{MODULE.SANCTIONED_PLACEHOLDER_EXAMPLE}';") == []
+    # 其他视图名仍被检出
+    other = "const p = 'SELECT x FROM v_jty_other_table GROUP BY dept_id';"
+    hits = MODULE.find_ui_term_hits(other)
+    assert any("v_jty_" in hit for hit in hits)
+    assert any("蛇形命名" in hit for hit in hits)
+    # 旧自然语言占位示例本身不含技术词，但组件层不得再残留（由 SQM-Q17 断言）
+    assert MODULE.OLD_NL_PLACEHOLDER != MODULE.SANCTIONED_PLACEHOLDER_EXAMPLE

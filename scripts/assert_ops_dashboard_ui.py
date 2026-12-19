@@ -22,6 +22,7 @@ assert_ops_dashboard_ui.py —— 审计看板前端（apps/ops-dashboard-ui）�
   I vite base             J 禁入文件            K TS 裸 any
   L 中文界面              M 零技术术语（用户可见面禁用词）
   N 字号下限（不小于 13px）
+  P 鉴权提示页视觉口径（正文链接可见性 + 页头与登录态顶栏同源）
 
 用法：
   python scripts/assert_ops_dashboard_ui.py            # 正常模式：全部断言通过 → exit 0
@@ -118,10 +119,18 @@ REQUIRED_FILES: tuple[str, ...] = (
     "apps/ops-dashboard-ui/src/components/OpsTabs.tsx",
     "apps/ops-dashboard-ui/src/components/AuditEventsTable.tsx",
     "apps/ops-dashboard-ui/src/components/KbSpaceTable.tsx",
+    "apps/ops-dashboard-ui/src/components/OpsAuthNotice.tsx",
+    # 共享顶栏外壳（登录态顶栏与鉴权提示页共用，保证两处页头逐像素一致）
+    "apps/ops-dashboard-ui/src/components/OpsHeaderShell.tsx",
+    # 页头图标（与另两个应用同口径：院徽 favicon）
+    "apps/ops-dashboard-ui/public/favicon.svg",
     # 前端单测（A7：导出所见即所得、渲染后文本不含禁用词，由 pnpm test 覆盖）
     "apps/ops-dashboard-ui/src/lib/__tests__/view.test.ts",
     "apps/ops-dashboard-ui/src/lib/__tests__/csv.test.ts",
+    "apps/ops-dashboard-ui/src/lib/__tests__/api.test.ts",
+    "apps/ops-dashboard-ui/src/lib/__tests__/useAuditViews.test.ts",
     "apps/ops-dashboard-ui/src/components/__tests__/render.test.tsx",
+    "apps/ops-dashboard-ui/src/components/__tests__/OpsAuthNotice.test.tsx",
     "apps/jty-kb-drawer/src/index.css",
     "apps/jty-kb-drawer/src/theme/tokens.ts",
 )
@@ -214,8 +223,38 @@ USER_FACING_BANNED_TERMS: tuple[str, ...] = (
 #: 不参与零技术术语扫描的文件（相对 apps/ops-dashboard-ui）：契约模块是技术词汇的唯一出处
 JARGON_EXEMPT_REL: frozenset[str] = frozenset({"src/lib/api.ts", "src/lib/types.ts"})
 
+# ---------------------------------------------------------------------------
+# F3：401（未登录）与 403（无权限）必须区分为两类鉴权错误
+# ---------------------------------------------------------------------------
+AUTH_401_OK_RE = re.compile(r"status\s*===\s*401\s*\)\s*\{[^}]*'unauthenticated'")
+AUTH_403_OK_RE = re.compile(r"status\s*===\s*403\s*\)\s*\{[^}]*'denied'")
+AUTH_401_WRONG_RE = re.compile(r"status\s*===\s*401\s*\)\s*\{[^}]*'denied'")
+AUTH_403_WRONG_RE = re.compile(r"status\s*===\s*403\s*\)\s*\{[^}]*'unauthenticated'")
+
 #: 测试文件识别：__tests__/ 目录，或 *.test.* / *.spec.* 文件名
 TEST_FILE_NAME_RE = re.compile(r"\.(test|spec)\.(ts|tsx|js|jsx|mts|cts)$", re.I)
+
+# ---------------------------------------------------------------------------
+# P17：鉴权提示页的视觉口径（总控 Chromium 截图复核后新增）
+#   ① 正文「返回工作台」链接必须用主色文字链接类（浅色画布上白字白底不可见）；
+#   ② 提示页页头必须复用登录态顶栏的共享组件（标准高度 + 返回箭头），不得手写。
+# ---------------------------------------------------------------------------
+#: 正文主色文字链接类（颜色只经共享令牌变量引用，见 src/index.css 的 .jty-link）
+NOTICE_LINK_CLASS = "jty-link"
+#: 顶栏链接类（深蓝底白字）：仅限顶栏内使用，提示页正文不得使用
+TOPBAR_LINK_CLASS = "jty-topbar-link"
+#: 共享顶栏组件的相对路径与导入形态
+HEADER_SHELL_REL = "src/components/OpsHeaderShell.tsx"
+HEADER_SHELL_IMPORT_RE = re.compile(r"from\s*['\"]\./OpsHeaderShell['\"]")
+#: 标准顶栏高度来源（tokens.headerHeight = 56px，ui-spec 顶栏口径）
+HEADER_HEIGHT_RE = re.compile(r"tokens\.headerHeight")
+#: 返回箭头（与登录态顶栏逐字一致的同一段 path）
+HEADER_ARROW_PATH = "M8.5 3 4.5 7l4 4"
+#: .jty-link 的样式定义（主色 / 悬停主色 / 下划线）
+LINK_CSS_DEF_RE = re.compile(r"\.jty-link\s*\{[^}]*color:\s*var\(--jty-primary\)")
+LINK_CSS_HOVER_RE = re.compile(
+    r"\.jty-link:hover\s*\{[^}]*color:\s*var\(--jty-primary-hover\)[^}]*text-decoration:\s*underline"
+)
 
 # ---------------------------------------------------------------------------
 # N 字号下限（docs/ui-spec.md 第 6 节第 9 条：辅助说明不小于 13px）
@@ -716,6 +755,132 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
             "OPS-L12-HTML-TITLE",
             "index.html 标题必须含「运营审计看板」（中文界面）",
         )
+        # F5：页头必须引用 favicon.svg（与另两个应用同口径）
+        fails.check(
+            '<link rel="icon" type="image/svg+xml" href="./favicon.svg" />' in html_text,
+            "OPS-L12-HTML-FAVICON",
+            "index.html 页头必须引用 ./favicon.svg（院徽图标，另两个应用同口径）",
+        )
+    # F5：favicon 文件必须存在（与 apps/member-admin-ui/public/favicon.svg 同为院徽）
+    favicon = ops_dir / "public" / "favicon.svg"
+    fails.check(
+        favicon.is_file(),
+        "OPS-L12-FAVICON-FILE",
+        "apps/ops-dashboard-ui/public/favicon.svg 必须存在",
+    )
+
+    # ------------------------------------------------------------------
+    fails.section("O. 鉴权失败两类区分与固定中文提示（F3）")
+    ops_api = ops_dir / "src" / "lib" / "api.ts"
+    if ops_api.is_file():
+        ops_api_code = code_of(ops_api)
+        fails.check(
+            AUTH_401_OK_RE.search(ops_api_code) is not None,
+            "OPS-O16-AUTH-401-UNAUTHENTICATED",
+            "src/lib/api.ts 必须把 401 归为 'unauthenticated'（登录已失效）",
+        )
+        fails.check(
+            AUTH_403_OK_RE.search(ops_api_code) is not None,
+            "OPS-O16-AUTH-403-DENIED",
+            "src/lib/api.ts 必须把 403 归为 'denied'（无权访问）",
+        )
+        fails.check(
+            AUTH_401_WRONG_RE.search(ops_api_code) is None,
+            "OPS-O16-AUTH-401-NOT-DENIED",
+            "src/lib/api.ts 的 401 分支不得归为 'denied'（登录过期不得引导去联系管理员开通）",
+        )
+        fails.check(
+            AUTH_403_WRONG_RE.search(ops_api_code) is None,
+            "OPS-O16-AUTH-403-NOT-UNAUTHENTICATED",
+            "src/lib/api.ts 的 403 分支不得归为 'unauthenticated'",
+        )
+    else:
+        fails.check(False, "OPS-A01-FILE-MISSING", "src/lib/api.ts 不存在")
+    ops_labels = ops_dir / "src" / "lib" / "labels.ts"
+    if ops_labels.is_file():
+        labels_code = read_text(ops_labels)
+        for text in (
+            "登录已失效",
+            "请返回工作台重新登录后再使用本页面",
+            "无权访问",
+            "您没有权限查看此页面，请联系管理员开通",
+        ):
+            fails.check(
+                text in labels_code,
+                "OPS-O16-AUTH-NOTICE-TEXT",
+                f"src/lib/labels.ts 必须含鉴权固定中文文案「{text}」",
+            )
+    else:
+        fails.check(False, "OPS-A01-FILE-MISSING", "src/lib/labels.ts 不存在")
+
+    # ------------------------------------------------------------------
+    fails.section("P. 鉴权提示页视觉口径与顶栏一致性（总控截图复核）")
+    ops_notice = ops_dir / "src" / "components" / "OpsAuthNotice.tsx"
+    if ops_notice.is_file():
+        notice_code = code_of(ops_notice)
+        # ① 正文链接：主色文字链接类，且不得沿用顶栏白字链接类
+        fails.check(
+            NOTICE_LINK_CLASS in notice_code,
+            "OPS-P17-NOTICE-LINK-CLASS",
+            f"src/components/OpsAuthNotice.tsx 正文「返回工作台」链接必须使用 .{NOTICE_LINK_CLASS}（主色文字链接）",
+        )
+        fails.check(
+            TOPBAR_LINK_CLASS not in notice_code,
+            "OPS-P17-NOTICE-NOT-TOPBAR-LINK",
+            f"src/components/OpsAuthNotice.tsx 不得使用 .{TOPBAR_LINK_CLASS}（深蓝顶栏白字，浅色画布上不可见）",
+        )
+        # ② 页头：复用共享顶栏组件，不得手写 <header>
+        fails.check(
+            HEADER_SHELL_IMPORT_RE.search(notice_code) is not None,
+            "OPS-P17-NOTICE-SHARED-HEADER",
+            "src/components/OpsAuthNotice.tsx 必须复用共享顶栏组件 OpsHeaderShell",
+        )
+        fails.check(
+            "<header" not in notice_code,
+            "OPS-P17-NOTICE-NO-MANUAL-HEADER",
+            "src/components/OpsAuthNotice.tsx 不得手写 <header>（页头高度与返回箭头由共享组件统一提供）",
+        )
+    else:
+        fails.check(False, "OPS-A01-FILE-MISSING", "src/components/OpsAuthNotice.tsx 不存在")
+    ops_shell = ops_dir / HEADER_SHELL_REL
+    if ops_shell.is_file():
+        shell_code = code_of(ops_shell)
+        fails.check(
+            HEADER_HEIGHT_RE.search(shell_code) is not None,
+            "OPS-P17-HEADER-HEIGHT",
+            f"{HEADER_SHELL_REL} 必须使用 tokens.headerHeight（标准顶栏高度 56px）",
+        )
+        fails.check(
+            "<svg" in shell_code and HEADER_ARROW_PATH in shell_code,
+            "OPS-P17-HEADER-ARROW",
+            f"{HEADER_SHELL_REL} 必须含返回箭头图标（与登录态顶栏同一段 path）",
+        )
+    else:
+        fails.check(False, "OPS-A01-FILE-MISSING", f"{HEADER_SHELL_REL} 不存在")
+    ops_topbar = ops_dir / "src" / "components" / "OpsTopBar.tsx"
+    if ops_topbar.is_file():
+        fails.check(
+            HEADER_SHELL_IMPORT_RE.search(code_of(ops_topbar)) is not None,
+            "OPS-P17-TOPBAR-SHARED-HEADER",
+            "src/components/OpsTopBar.tsx 必须复用共享顶栏组件 OpsHeaderShell（与提示页页头同源）",
+        )
+    else:
+        fails.check(False, "OPS-A01-FILE-MISSING", "src/components/OpsTopBar.tsx 不存在")
+    ops_css = ops_dir / "src" / "index.css"
+    if ops_css.is_file():
+        css_code = code_of(ops_css)
+        fails.check(
+            LINK_CSS_DEF_RE.search(css_code) is not None,
+            "OPS-P17-LINK-CSS-DEF",
+            f"src/index.css 必须定义 .{NOTICE_LINK_CLASS}（颜色经 var(--jty-primary) 引用共享令牌）",
+        )
+        fails.check(
+            LINK_CSS_HOVER_RE.search(css_code) is not None,
+            "OPS-P17-LINK-CSS-HOVER",
+            f"src/index.css 的 .{NOTICE_LINK_CLASS}:hover 必须用 var(--jty-primary-hover) 并加下划线",
+        )
+    else:
+        fails.check(False, "OPS-A01-FILE-MISSING", "src/index.css 不存在")
 
     # ------------------------------------------------------------------
     fails.section("M. 零技术术语：用户可见面禁用词（ui-spec 第 6 节第 8 条）")
@@ -888,9 +1053,18 @@ CANARY_SKELETON: dict[str, str] = {
     "apps/ops-dashboard-ui/src/components/OpsTabs.tsx": "export const h = 1;\n",
     "apps/ops-dashboard-ui/src/components/AuditEventsTable.tsx": _CANARY_COMPONENT,
     "apps/ops-dashboard-ui/src/components/KbSpaceTable.tsx": "export const i = 1;\n",
+    "apps/ops-dashboard-ui/src/components/OpsAuthNotice.tsx": "export const j = 1;\n",
+    # ---- 共享顶栏外壳：违规样本（无标准高度、无返回箭头、未被提示页复用）（P17）----
+    "apps/ops-dashboard-ui/src/components/OpsHeaderShell.tsx": "export const k = 1;\n",
+    "apps/ops-dashboard-ui/public/favicon.svg": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"></svg>\n'
+    ),
     "apps/ops-dashboard-ui/src/components/__tests__/render.test.tsx": _CANARY_TEST,
+    "apps/ops-dashboard-ui/src/components/__tests__/OpsAuthNotice.test.tsx": _CANARY_TEST,
     "apps/ops-dashboard-ui/src/lib/__tests__/view.test.ts": _CANARY_TEST,
     "apps/ops-dashboard-ui/src/lib/__tests__/csv.test.ts": _CANARY_TEST,
+    "apps/ops-dashboard-ui/src/lib/__tests__/api.test.ts": _CANARY_TEST,
+    "apps/ops-dashboard-ui/src/lib/__tests__/useAuditViews.test.ts": _CANARY_TEST,
     "apps/ops-dashboard-ui/src/lib/__tests__/bannedTerms.ts": (
         "export const BANNED = ['v_jty_', 'truncated'];\n"
     ),
@@ -930,6 +1104,8 @@ CANARY_EXPECTED_FINGERPRINTS: tuple[str, ...] = (
     "OPS-L12",  # 中文界面缺失
     "OPS-M13",  # 用户可见面禁用词
     "OPS-N14",  # 字号下限
+    "OPS-O16",  # 401/403 两类鉴权区分 + 固定中文提示
+    "OPS-P17",  # 提示页正文链接可见 + 页头与登录态顶栏同源
 )
 
 

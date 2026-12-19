@@ -1,7 +1,13 @@
 /*
  * 校验输入区：语句输入框 + 「安全校验」「清空」两个按钮（契约 K3 按钮清单）。
  * 受控展示组件：值与回调全部由页面注入，行为流转由 appState 纯 reducer 单测覆盖。
+ *
+ * 占位示例（F4 缺陷修复）：本页只做 SQL 安全校验，不提供自然语言提问入口，
+ * 故占位示例必须是一条**能通过门禁的合法查询语句**（原为自然语言句子，照抄必被拦截）。
+ * 该示例按后端口径含视图名与列名，属被裁决的定点豁免载体（断言脚本逐字锁定）。
  */
+const STATEMENT_PLACEHOLDER_EXAMPLE =
+  '例如：SELECT dept_id, COUNT(*) AS cnt FROM v_jty_contract_summary GROUP BY dept_id';
 
 interface QueryPanelProps {
   value: string;
@@ -26,7 +32,7 @@ export default function QueryPanel({ value, busy, onChange, onValidate, onClear 
         onChange={(event) => onChange(event.target.value)}
         rows={6}
         disabled={busy}
-        placeholder="例如：统计今年各专业所新签合同额"
+        placeholder={STATEMENT_PLACEHOLDER_EXAMPLE}
         className="mt-3 w-full resize-none rounded-card border border-border bg-bg-canvas p-3 text-sm text-text-main outline-none focus:border-primary"
       />
       <div className="mt-3 flex items-center gap-3">

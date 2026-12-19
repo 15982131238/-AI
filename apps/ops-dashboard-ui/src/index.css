@@ -62,6 +62,19 @@ body {
   font-size: 14px;
 }
 
+/* 正文文字链接（浅色画布上的主色链接）
+   顶栏内的链接仍用 .jty-topbar-link（深蓝底白字），两者不可混用：
+   提示页正文若沿用顶栏链接类，会在浅色画布上呈现白字白底（不可见）。 */
+.jty-link {
+  color: var(--jty-primary);
+  font-size: 14px;
+}
+
+.jty-link:hover {
+  color: var(--jty-primary-hover);
+  text-decoration: underline;
+}
+
 .jty-card {
   background-color: var(--jty-bg-canvas);
   border: 1px solid var(--jty-border);

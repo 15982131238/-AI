@@ -36,6 +36,12 @@ describe('「安全校验」按钮行为链', () => {
     expect(appReducer({ phase: 'validating' }, { type: 'validateDenied' })).toEqual({ phase: 'denied' });
   });
 
+  it('会话失效进入「登录已失效」提示态（与无权限分别处理）', () => {
+    expect(appReducer({ phase: 'validating' }, { type: 'validateUnauthenticated' })).toEqual({
+      phase: 'unauthenticated',
+    });
+  });
+
   it('普通失败进入错误提示态', () => {
     const next = appReducer({ phase: 'validating' }, { type: 'validateError', message: '服务暂时不可用，请稍后重试' });
     expect(next).toEqual({ phase: 'error', message: '服务暂时不可用，请稍后重试' });
