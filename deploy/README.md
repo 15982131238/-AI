@@ -60,6 +60,8 @@ ls deploy/apps-dist/smart-query deploy/apps-dist/member-admin deploy/apps-dist/o
 
 编排变量 `JTY_APPS_DIST_DIR`（默认 `./apps-dist`，相对 `deploy/`）把该目录整体挂载进网关容器。
 
+产物目录形态以 `deploy/nginx/jty-ai.conf` 的 alias 与 `scripts/assert_nginx_40301.py` 的 NG-21 为准（直出，无 dist 层）。
+
 ## 4. 基座双前端构建产物
 
 网关从宿主机挂载基座 client / platform 的构建目录（编排变量 `BISHENG_CLIENT_BUILD_DIR` /

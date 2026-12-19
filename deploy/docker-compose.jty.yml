@@ -13,8 +13,9 @@
 #      python scripts/bisheng_patches.py apply --clone bisheng
 #   4. 准备网关 TLS 证书：把证书与私钥放入 deploy/certs/（文件名 tls-cert.pem / tls-key.pem），
 #      或用 JTY_GATEWAY_TLS_CERT_DIR 指向其它目录。证书与私钥不入库（红线 7）。
-#   5. 准备三个自研前端的构建产物：构建后输出到 deploy/apps-dist/<应用名>/dist/
+#   5. 准备三个自研前端的构建产物：构建后输出到 deploy/apps-dist 下的 <应用名> 子目录
 #      （smart-query / ops-dashboard / member-admin），目录不存在时对应页面返回 404。
+#      产物为**直出布局**：该子目录下直接是 index.html、favicon.svg 与 assets/，没有 dist 这一层。
 #   6. 启动：docker compose -f deploy/docker-compose.jty.yml up -d
 #      jty-extensions 与 jty-gateway 默认随编排启动（网关的 /ext-api/ 上游依赖扩展服务）
 #
@@ -416,7 +417,7 @@ services:
       # jty-ai.conf 约定的路径；client 需以 /workspace 为基路径构建，见该文件第 1b 节注释）
       - ${BISHENG_CLIENT_BUILD_DIR:-../bisheng/src/frontend/client/build}:/usr/share/nginx/bisheng/client/build:ro
       - ${BISHENG_PLATFORM_BUILD_DIR:-../bisheng/src/frontend/platform/build}:/usr/share/nginx/bisheng/platform/build:ro
-      # 三个自研前端的构建产物（deploy/apps-dist/<应用名>/dist/）
+      # 三个自研前端的构建产物（deploy/apps-dist 下的 <应用名> 子目录，直出布局、无 dist 层）
       - ${JTY_APPS_DIST_DIR:-./apps-dist}:/usr/share/nginx/jty-apps:ro
     depends_on:
       bisheng-backend:

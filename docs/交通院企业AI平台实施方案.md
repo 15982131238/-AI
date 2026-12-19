@@ -764,11 +764,11 @@ server {
 
     \# 6\. 同域托管前端：领导安全问数 & 运营审计看板  
     location /apps/smart-query/ {  
-        alias /usr/share/nginx/jty-apps/smart-query/dist/;  
+        alias /usr/share/nginx/jty-apps/smart-query/;  
         try\_files \$uri \$uri/ /apps/smart-query/index.html;  
     }  
     location /apps/ops-dashboard/ {  
-        alias /usr/share/nginx/jty-apps/ops-dashboard/dist/;  
+        alias /usr/share/nginx/jty-apps/ops-dashboard/;  
         try\_files \$uri \$uri/ /apps/ops-dashboard/index.html;  
     }
 
