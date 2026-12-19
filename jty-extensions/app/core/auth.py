@@ -21,6 +21,23 @@ HttpOnly cookie ``access_token_cookie``（Nginx 零二次登录依赖项），�
   ``roles`` / ``dept_ids`` 声明（部署期接组织库 / Redis 复核的唯一挂点）；
   未注入时直接信任 payload 声明（本批静态可测边界，部署期接管登记为移交项）。
 
+早拒绝排空（批次 20261210-2100-deploy-smoke · J38）：
+**服务端在读完请求体之前应答并关闭连接**时，操作系统按 TCP 行为对「仍有未读数据
+残留」的套接字发 RST（复位）而不是 FIN（正常关闭），发送缓冲里已经写好的 401 / 403
+响应随连接一起丢弃——客户端收到的是连接复位错误而不是状态码。实测（Windows 回环，
+未修复状态，各 200 次）：带请求体的未登录请求约 14~17% 概率连接复位，不带请求体
+则 0%。这是基线既有缺陷：问数路由自 Phase 1C 起即「鉴权先于读体」，成员路由在
+R-C1 次序修复后同样落到这一列。
+
+因此本模块在**早拒绝**（401 / 403 / 密钥配置错误的 500）抛出之前，先**尽力排空**
+尚未读取的原始请求体：只逐块丢弃原始字节，**不解析、不回显、不缓存**（不触发
+multipart 解析，不扩大未鉴权请求的攻击面）。排空只是尽力而为——断连、超时、超限
+或任何其它异常一律吞掉，**照常抛原异常**（Fail-Closed：鉴权判定、状态码与中文
+报文不因排空而改变）。排空有两个上限（见 :data:`DRAIN_MAX_BYTES` 与
+:data:`DRAIN_TIMEOUT_SECONDS`）：字节上限防大包占用内存，超时上限防「客户端一直
+不发完」把工作线程挂住。代价：早拒绝的响应会等排空结束才发出（未登录客户端可用
+慢速上传占用连接至多一个超时窗口）。
+
 红线对应：
 - 红线 7（仓库安全）：本文件零密钥；密钥只存在于运行时环境变量；
 - 红线 6（问数与审计）：问数 / 审计路由的全部端点必须经 :func:`require_roles`。
@@ -28,6 +45,7 @@ HttpOnly cookie ``access_token_cookie``（Nginx 零二次登录依赖项），�
 
 from __future__ import annotations
 
+import asyncio
 import os
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -50,6 +68,21 @@ REQUIRED_SECRET_LENGTH = 64
 ACCESS_TOKEN_COOKIE = "access_token_cookie"
 #: Bearer 前缀
 _BEARER_PREFIX = "Bearer "
+
+# ---------------------------------------------------------------------------
+# 早拒绝排空的两个上限（经验阈值；调参入口即本两个常量，回退路径为改回 4 MiB / 5 秒）
+# ---------------------------------------------------------------------------
+#: 早拒绝前排空未读请求体的**字节上限**：超过即停止排空（其余字节留在套接字里，
+#: 此时连接仍可能以 RST 结束——登记为部署机复验项）。取 4 MiB 的理由：成员管理
+#: 的导入文件上限是 1 MiB（``services.member_import.MAX_UPLOAD_BYTES``），4 MiB
+#: 留出三倍余量即可覆盖正常业务体量，同时把「未登录慢速上传」占用的内存钉在
+#: 有限范围内（排空是逐块丢弃，不整包缓存）。
+DRAIN_MAX_BYTES = 4 * 1024 * 1024
+#: 早拒绝前排空未读请求体的**超时上限**（秒）：客户端一直不发完请求体时，
+#: 排空到点即放弃并照常拒绝。取 5 秒的理由：与部署侧 nginx 的
+#: ``client_body_timeout``（默认 60 秒）相比足够短，保证「拒绝」这一结论不会被
+#: 无限拖后；与同机其它门禁的优雅关闭上限（5 秒）取同一量级，便于统一运维预期。
+DRAIN_TIMEOUT_SECONDS = 5.0
 
 # 固定中文报文（Fail-Closed，绝不回显密钥内容/长度/堆栈等敏感信息）
 _MSG_SECRET_MISSING = "服务未配置登录态验签密钥，拒绝处理本次请求"
@@ -121,8 +154,72 @@ def _auth_config_error_handler(exc: AuthConfigError) -> HTTPException:
     )
 
 
-async def get_current_identity(request: Request) -> BishengIdentity:
-    """FastAPI 依赖：验签并解析当前身份（§6.1 权威形态 + J6 请求时强制）。"""
+async def _drain_request_body(request: Request | None) -> None:
+    """尽力排空尚未读取的原始请求体（早拒绝路径专用；见模块 docstring）。
+
+    规则：
+
+    - **只丢弃原始字节**：逐块读取后立即丢弃，**不解析、不回显、不整包缓存**
+      （因此不会对未鉴权请求做 multipart 解析，不扩大攻击面）；
+    - **字节上限** :data:`DRAIN_MAX_BYTES`：累计读到的字节数到上限即停止；
+    - **超时上限** :data:`DRAIN_TIMEOUT_SECONDS`：用剩余时间做每次读取的超时，
+      到点即停止；
+    - **任何失败都吞掉**：断连（``ClientDisconnect`` / ``http.disconnect``）、超时、
+      超限、以及其它任何异常，一律不影响调用方——排空只是尽力而为，调用方照常
+      抛原异常（Fail-Closed）；
+    - **取消不吞**：``asyncio.CancelledError``（任务被取消，例如服务关闭或上层
+      取消请求任务）必须**原样向外传播**——排空立即停止，调用方看到的是取消，
+      而不是被替换掉的拒绝结论（吞掉取消会让「任务已取消」这一事实丢失）；
+    - **不遗留挂起的 receive**：无论何种退出路径都关闭异步生成器。
+
+    :param request: 当前请求；``None``（无请求上下文，例如被直接当普通函数调用）
+        时直接返回。
+    """
+    if request is None:
+        return
+    try:
+        stream = request.stream()
+    except Exception:
+        # 连生成器都拿不到（例如请求体已被消费）——放弃排空，不影响拒绝结论
+        return
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + DRAIN_TIMEOUT_SECONDS
+    total = 0
+    try:
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            try:
+                chunk = await asyncio.wait_for(stream.__anext__(), timeout=remaining)
+            except StopAsyncIteration:
+                break
+            except asyncio.CancelledError:
+                # 取消必须原样传播（既不吞掉，也不转成拒绝结论）
+                raise
+            except BaseException:
+                # 断连 / 超时 / 其它异常：一律吞掉（排空只是尽力而为）
+                break
+            total += len(chunk)
+            if total >= DRAIN_MAX_BYTES:
+                break
+    finally:
+        try:
+            await stream.aclose()
+        except asyncio.CancelledError:
+            # 关闭生成器时再次收到取消：同样原样传播
+            raise
+        except BaseException:
+            pass
+
+
+async def _resolve_current_identity(request: Request) -> BishengIdentity:
+    """验签并解析当前身份（:func:`get_current_identity` 的实现体，逻辑一字未改）。
+
+    单独拆出是为了让对外的依赖函数在**早拒绝**前有机会排空未读请求体
+    （见 :func:`_drain_request_body`），而本函数的鉴权判定与固定中文报文
+    保持与拆分前逐字一致。
+    """
     # -- 1) 取 token：cookie 优先，次选 Bearer（零二次登录依赖形态）---------
     token = request.cookies.get(ACCESS_TOKEN_COOKIE)
     if not token:
@@ -169,17 +266,39 @@ async def get_current_identity(request: Request) -> BishengIdentity:
     )
 
 
+async def get_current_identity(request: Request) -> BishengIdentity:
+    """FastAPI 依赖：验签并解析当前身份（§6.1 权威形态 + J6 请求时强制）。
+
+    早拒绝（401 / 密钥配置错误的 500）时**先尽力排空未读的原始请求体**再抛原
+    异常（见 :func:`_drain_request_body` 与模块 docstring 的「早拒绝排空」一节）：
+    服务端带未读体关闭连接时，操作系统按 TCP 行为发 RST，客户端会收到连接复位
+    而不是状态码——排空正是为了消除这一层传输层故障。
+    """
+    try:
+        return await _resolve_current_identity(request)
+    except HTTPException:
+        await _drain_request_body(request)
+        raise
+
+
 def require_roles(*allowed_roles: str):
     """角色校验依赖工厂（契约 K3；角色键从 semantic_catalog authorized_roles 读取）。
 
     用法：``Depends(require_roles(*AUTHORIZED_ROLES))``；身份的 roles 与
     ``allowed_roles`` 无交集 → 403 固定中文报文。
+
+    403 早拒绝同样先排空未读请求体（理由同 :func:`get_current_identity`）。
+    ``request`` 形参带默认值 ``None``，是为了兼容「把 ``_checker`` 当普通协程
+    直接调用」的既有用法（此时没有请求上下文，排空直接跳过）；FastAPI 侧按
+    ``Request`` 类型注入真实请求对象。
     """
 
     async def _checker(
         identity: BishengIdentity = Depends(get_current_identity),
+        request: Request = None,  # type: ignore[assignment] - FastAPI 按 Request 类型注入
     ) -> BishengIdentity:
         if not identity.roles.intersection(allowed_roles):
+            await _drain_request_body(request)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=_MSG_FORBIDDEN,

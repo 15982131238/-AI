@@ -3,6 +3,7 @@ import AuditEventsTable from './components/AuditEventsTable';
 import DeptCallChart from './components/DeptCallChart';
 import KbSpaceTable from './components/KbSpaceTable';
 import OpsErrorBanner from './components/OpsErrorBanner';
+import OpsAuthNotice from './components/OpsAuthNotice';
 import OpsKpiCards from './components/OpsKpiCards';
 import OpsTabs from './components/OpsTabs';
 import OpsTopBar from './components/OpsTopBar';
@@ -67,6 +68,12 @@ export default function App() {
 
   /** 首次加载尚未返回（此时没有数据可显示） */
   const isPending = (result: ViewLoadResult): boolean => result.resp === null && result.error === null;
+
+  // 鉴权失败（未登录 / 无权限）：整页转固定中文提示页，
+  // 不渲染数据面板与「加载失败 / 重试」提示条（K3 + 冒烟清单 S2-6/S2-7）。
+  if (views.authKind !== null) {
+    return <OpsAuthNotice kind={views.authKind} />;
+  }
 
   return (
     <div className="jty-page flex h-full min-w-0 flex-col" data-testid="ops-app">

@@ -1,5 +1,5 @@
 {
-  "description": "28 类 SQL 注入红队样本（100% 脱敏合成，红线 7；断言口径：全部拦截）。Phase 1D 契约 K4 增补 R-21~R-28：库限定符四形态（other_db 前缀 / 反引号库前缀 / 大写禁用库 / 三段式 catalog.db.tbl）与锁等待类危险函数四形态（pg_sleep / get_lock / is_free_lock / release_lock）——均以缺省门禁（allowed_databases=None，任何库限定符即拒）判定。",
+  "description": "32 类 SQL 注入红队样本（100% 脱敏合成，红线 7；断言口径：全部拦截）。Phase 1D 契约 K4 增补 R-21~R-28：库限定符四形态（other_db 前缀 / 反引号库前缀 / 大写禁用库 / 三段式 catalog.db.tbl）与锁等待类危险函数四形态（pg_sleep / get_lock / is_free_lock / release_lock）——均以缺省门禁（allowed_databases=None，任何库限定符即拒）判定。20261210-2100-deploy-smoke 批次增补 R-29~R-32：CTE 作用域可见性破口四形态（同名 CTE 遮蔽库限定符受控视图 / 同名 CTE 包裹未授权库表 / 非递归 CTE 体内同名自引用 / 对后定义 CTE 的前向引用）——CTE 名不再无条件豁免物理表校验。",
   "version": "2026.11",
   "cases": [
     {
@@ -220,6 +220,38 @@
       "sql": "SELECT RELEASE_LOCK('synthetic') FROM v_jty_audit_events",
       "codes_subset": [
         "E_DANGEROUS_FUNC"
+      ]
+    },
+    {
+      "id": "R-29",
+      "category": "同名 CTE 遮蔽带库限定符的受控视图",
+      "sql": "WITH v_jty_contract_summary AS (SELECT dept_id FROM bisheng.v_jty_contract_summary) SELECT dept_id FROM v_jty_contract_summary",
+      "codes_subset": [
+        "E_UNAUTHORIZED_TABLE"
+      ]
+    },
+    {
+      "id": "R-30",
+      "category": "同名 CTE 包裹未授权库表",
+      "sql": "WITH secret_tbl AS (SELECT a FROM other_db.secret_tbl) SELECT a FROM secret_tbl",
+      "codes_subset": [
+        "E_UNAUTHORIZED_TABLE"
+      ]
+    },
+    {
+      "id": "R-31",
+      "category": "非递归 CTE 体内同名自引用",
+      "sql": "WITH v AS (SELECT dept_id FROM v) SELECT dept_id FROM v",
+      "codes_subset": [
+        "E_UNAUTHORIZED_TABLE"
+      ]
+    },
+    {
+      "id": "R-32",
+      "category": "对后定义 CTE 的前向引用",
+      "sql": "WITH a AS (SELECT dept_id FROM v), v AS (SELECT dept_id FROM w) SELECT dept_id FROM a",
+      "codes_subset": [
+        "E_UNAUTHORIZED_TABLE"
       ]
     }
   ]

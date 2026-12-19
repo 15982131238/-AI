@@ -6,8 +6,10 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ApiError,
+  authErrorKind,
   createMember,
   updateMember,
+  type AuthFailureKind,
   type CreatedMember,
   type DeptNode,
   type MemberItem,
@@ -21,7 +23,7 @@ interface MemberFormModalProps {
   roles: RoleOption[];
   departments: DeptNode[];
   onClose: () => void;
-  onDenied: () => void;
+  onAuthFailure: (kind: AuthFailureKind) => void;
   onCreated: (created: CreatedMember) => void;
   onSaved: () => void;
 }
@@ -35,7 +37,7 @@ export default function MemberFormModal({
   roles,
   departments,
   onClose,
-  onDenied,
+  onAuthFailure,
   onCreated,
   onSaved,
 }: MemberFormModalProps) {
@@ -52,8 +54,9 @@ export default function MemberFormModal({
   const systemAdmin = member?.isSystemAdmin === true;
 
   function describeError(error: unknown): void {
-    if (error instanceof ApiError && error.kind === 'denied') {
-      onDenied();
+    const kind = authErrorKind(error);
+    if (kind !== null) {
+      onAuthFailure(kind);
       return;
     }
     setErrorText(error instanceof ApiError ? error.message : '操作失败，请稍后重试');

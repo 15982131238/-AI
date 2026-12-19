@@ -1,0 +1,6 @@
+JTY_GATEWAY_IMAGE=nginx:1.30-alpine
+JTY_GATEWAY_PORT=443
+JTY_GATEWAY_MAIN_CONF=./nginx/nginx.conf
+JTY_GATEWAY_ROUTES_CONF=./nginx/jty-ai.conf
+JTY_GATEWAY_TLS_CERT_DIR=./certs
+JTY_APPS_DIST_DIR=./apps-dist

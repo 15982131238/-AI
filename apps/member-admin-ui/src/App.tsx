@@ -2,10 +2,12 @@
  * 成员管理独立页面（ui-spec §4-C）：
  * 顶栏 + 左侧部门树（220px 冰蓝底）+ 右侧筛选工具栏 / 成员表格 / 分页条，
  * 叠加新建/编辑、初始密码、确认操作、批量导入三步向导四类对话框。
- * 401/403 统一转无权访问页；业务错误以统一中文提示条呈现。
+ * 401（登录已失效）与 403（无权访问）分别转固定中文提示页；
+ * 业务错误以统一中文提示条呈现。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import TopBar from './components/TopBar';
+import AuthNotice from './components/AuthNotice';
 import DeptTree from './components/DeptTree';
 import MemberToolbar from './components/MemberToolbar';
 import MemberTable from './components/MemberTable';
@@ -17,10 +19,12 @@ import ImportWizardModal from './components/ImportWizardModal';
 import NoticeBanner, { type NoticeKind } from './components/NoticeBanner';
 import {
   ApiError,
+  authErrorKind,
   fetchMeta,
   listMembers,
   resetMemberPassword,
   setMemberStatus,
+  type AuthFailureKind,
   type CreatedMember,
   type MemberItem,
   type MemberMeta,
@@ -49,7 +53,7 @@ interface ConfirmState {
 }
 
 export default function App() {
-  const [denied, setDenied] = useState(false);
+  const [authFailure, setAuthFailure] = useState<AuthFailureKind | null>(null);
   const [meta, setMeta] = useState<MemberMeta | null>(null);
   const [items, setItems] = useState<MemberItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -68,8 +72,9 @@ export default function App() {
   const loadSequence = useRef(0);
 
   const applyError = useCallback((error: unknown): void => {
-    if (error instanceof ApiError && error.kind === 'denied') {
-      setDenied(true);
+    const kind = authErrorKind(error);
+    if (kind !== null) {
+      setAuthFailure(kind);
       return;
     }
     const text = error instanceof ApiError ? error.message : '操作失败，请稍后重试';
@@ -194,19 +199,11 @@ export default function App() {
     void load();
   }
 
-  if (denied) {
+  if (authFailure !== null) {
     return (
       <div className="flex h-full flex-col">
         <TopBar />
-        <main className="flex flex-1 items-center justify-center bg-bg-canvas">
-          <div className="text-center">
-            <p className="text-lg text-text-main">无权访问</p>
-            <p className="mt-2 text-sm text-text-muted">您没有权限查看此页面，请联系管理员开通</p>
-            <a href="/" className="mt-4 inline-block text-sm text-primary hover:underline">
-              返回工作台
-            </a>
-          </div>
-        </main>
+        <AuthNotice kind={authFailure} />
       </div>
     );
   }
@@ -281,7 +278,7 @@ export default function App() {
           roles={meta?.roles ?? []}
           departments={meta?.departments ?? []}
           onClose={() => setFormState(null)}
-          onDenied={() => setDenied(true)}
+          onAuthFailure={setAuthFailure}
           onCreated={handleCreated}
           onSaved={handleSaved}
         />
@@ -303,7 +300,7 @@ export default function App() {
           busyLabel={confirmState.busyLabel}
           onConfirm={confirmState.run}
           onClose={() => setConfirmState(null)}
-          onDenied={() => setDenied(true)}
+          onAuthFailure={setAuthFailure}
         />
       ) : null}
 
@@ -311,7 +308,7 @@ export default function App() {
         <ImportWizardModal
           roles={meta.roles}
           onClose={() => setImportOpen(false)}
-          onDenied={() => setDenied(true)}
+          onAuthFailure={setAuthFailure}
           onFinished={handleImportFinished}
         />
       ) : null}

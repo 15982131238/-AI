@@ -2,7 +2,7 @@
  * 通用确认对话框：启停成员、重置密码等敏感操作前二次确认。
  */
 import { useState } from 'react';
-import { ApiError } from '../lib/api';
+import { ApiError, authErrorKind, type AuthFailureKind } from '../lib/api';
 import BaseModal from './BaseModal';
 
 interface ConfirmDialogProps {
@@ -12,7 +12,7 @@ interface ConfirmDialogProps {
   busyLabel: string;
   onConfirm: () => Promise<void>;
   onClose: () => void;
-  onDenied: () => void;
+  onAuthFailure: (kind: AuthFailureKind) => void;
 }
 
 export default function ConfirmDialog({
@@ -22,7 +22,7 @@ export default function ConfirmDialog({
   busyLabel,
   onConfirm,
   onClose,
-  onDenied,
+  onAuthFailure,
 }: ConfirmDialogProps) {
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState('');
@@ -34,8 +34,9 @@ export default function ConfirmDialog({
       await onConfirm();
       onClose();
     } catch (error) {
-      if (error instanceof ApiError && error.kind === 'denied') {
-        onDenied();
+      const kind = authErrorKind(error);
+      if (kind !== null) {
+        onAuthFailure(kind);
         return;
       }
       setErrorText(error instanceof ApiError ? error.message : '操作失败，请稍后重试');

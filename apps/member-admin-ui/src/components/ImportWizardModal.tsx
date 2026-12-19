@@ -8,9 +8,11 @@
 import { useRef, useState } from 'react';
 import {
   ApiError,
+  authErrorKind,
   confirmImport,
   downloadImportTemplate,
   previewImport,
+  type AuthFailureKind,
   type ImportConfirmResult,
   type ImportPreviewResult,
   type RoleOption,
@@ -24,7 +26,7 @@ interface ImportWizardModalProps {
   /** 角色「键→中文名」映射，来自页面已加载的成员元信息；缺失键兜底「未知角色」。 */
   roles: RoleOption[];
   onClose: () => void;
-  onDenied: () => void;
+  onAuthFailure: (kind: AuthFailureKind) => void;
   onFinished: (createdCount: number) => void;
 }
 
@@ -104,7 +106,7 @@ const PRIMARY_CLASS =
 const OUTLINE_CLASS =
   'rounded-card border border-primary px-4 py-2 text-sm text-primary hover:bg-primary-soft';
 
-export default function ImportWizardModal({ roles, onClose, onDenied, onFinished }: ImportWizardModalProps) {
+export default function ImportWizardModal({ roles, onClose, onAuthFailure, onFinished }: ImportWizardModalProps) {
   const [step, setStep] = useState<WizardStep>('template');
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreviewResult | null>(null);
@@ -114,8 +116,9 @@ export default function ImportWizardModal({ roles, onClose, onDenied, onFinished
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   function describeError(error: unknown): void {
-    if (error instanceof ApiError && error.kind === 'denied') {
-      onDenied();
+    const kind = authErrorKind(error);
+    if (kind !== null) {
+      onAuthFailure(kind);
       return;
     }
     setErrorText(error instanceof ApiError ? error.message : '操作失败，请稍后重试');

@@ -29,6 +29,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "assert_deploy_contract.py"
 FIXTURE_REPO = REPO_ROOT / "tests" / "fixtures" / "synthetic_deploy_valid_repo"
+#: 网关服务的合成编排 / 环境变量片段（契约 K1；测试运行时叠加到合成合法仓副本上）
+GATEWAY_FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures" / "synthetic_gateway"
 
 #: 被测脚本的唯一模块名（严禁用 assert_deploy_contract 之类的通用顶层名）
 _MODULE_NAME = "jty_scripts_assert_deploy_contract"
@@ -51,9 +53,28 @@ contract = _load_module()
 # 工具
 # ---------------------------------------------------------------------------
 def _fixture_copy(tmp_path: Path) -> Path:
-    """把合成合法仓复制到临时目录（每个用例独立副本，互不影响）。"""
+    """把合成合法仓复制到临时目录（每个用例独立副本，互不影响）。
+
+    原夹具 ``synthetic_deploy_valid_repo`` 形成于网关服务接入之前，不含 ``jty-gateway``，
+    且 ``jty-extensions`` 仍带 profile。本函数在**副本**上补齐这两点（原夹具文件不改）：
+    * 追加 ``synthetic_gateway/synthetic_compose_gateway.yml`` 的网关服务定义；
+    * 追加 ``synthetic_gateway/synthetic_env_gateway.txt`` 的环境变量键；
+    * 删除 ``jty-extensions`` 的 ``profiles`` 行（契约 K1：默认启动）。
+    """
     target = tmp_path / "repo"
     shutil.copytree(FIXTURE_REPO, target)
+    compose = target / "deploy" / "docker-compose.jty.yml"
+    compose.write_text(
+        _read(compose).replace('    profiles: ["jty-extensions"]\n', "")
+        + "\n"
+        + _read(GATEWAY_FIXTURE_DIR / "synthetic_compose_gateway.yml"),
+        encoding="utf-8",
+    )
+    env_file = target / "deploy" / ".env.example"
+    env_file.write_text(
+        _read(env_file) + _read(GATEWAY_FIXTURE_DIR / "synthetic_env_gateway.txt"),
+        encoding="utf-8",
+    )
     return target
 
 
@@ -121,6 +142,11 @@ class TestSyntheticPositive:
                 failures.append(f"{name}: {problems}")
         assert not failures, "合成正例被误报：\n" + "\n".join(failures)
 
+    def test_app_a_positive_synthetic_repo_has_no_dist_layer(self, tmp_path: Path) -> None:
+        """正例：合成合法仓的部署契约文件零违例 —— 证明 APP-A 不误报。"""
+        repo = _fixture_copy(tmp_path)
+        assert _checker("APP-A")(repo) == [], "APP-A 在合成正例上报了违例"
+
     def test_sections_registry_is_not_empty(self) -> None:
         """分区注册表不得为空（空注册表 = 断言恒真）。"""
         names = [name for name, _ in contract.SECTION_CHECKS]
@@ -128,10 +154,12 @@ class TestSyntheticPositive:
         assert len(set(names)) == len(names), "分区名重复"
 
     def test_expected_sections_all_registered(self) -> None:
-        """契约 K13 要求的 11 个分区必须齐备。"""
+        """契约 K13 的 11 个分区 + 批次 20261210-2100-deploy-smoke 契约 K1 的 CMP-C
+        + 本批（20261210-2100-deploy-smoke · 代码评审 P1-1）新增的 APP-A 必须齐备。"""
         expected = {
             "DEP-A", "IMG-A", "IMG-B", "IMG-C",
-            "CMP-A", "CMP-B", "ENV-A", "ENV-B",
+            "CMP-A", "CMP-B", "CMP-C", "ENV-A", "ENV-B",
+            "APP-A",
             "CI-A", "CI-B", "FILE",
         }
         actual = {name for name, _ in contract.SECTION_CHECKS}
@@ -265,10 +293,145 @@ class TestSyntheticNegative:
         _write(path, _read(path).replace("  push:\n  pull_request:", "  push:"))
         assert _checker("CI-B")(repo), "CI-B 未检出缺失的触发器"
 
+    # ---- 批次 20261210-2100-deploy-smoke：CMP-C（统一入口网关，契约 K1）----
+    def test_cmp_c_detects_missing_upstream_dependency(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        needle = "      jty-extensions:\n        condition: service_started\n"
+        assert needle in _read(path), "正样本前提不成立"
+        _write(path, _read(path).replace(needle, ""))
+        items = _checker("CMP-C")(repo)
+        assert any("jty-extensions" in item and "depends_on" in item for item in items), items
+
+    def test_cmp_c_detects_missing_gateway(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        head, sep, _tail = _read(path).partition("\n  jty-gateway:\n")
+        assert sep, "负样本构造失败"
+        _write(path, head + "\n")
+        assert _checker("CMP-C")(repo), "CMP-C 未检出网关服务缺失"
+
+    def test_cmp_c_detects_writable_apps_mount(self, tmp_path: Path) -> None:
+        """契约 K1：三个前端的构建产物目录必须只读挂载。"""
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        original = ":/usr/share/nginx/jty-apps:ro"
+        assert original in _read(path), "正样本前提不成立"
+        _write(path, _read(path).replace(original, ":/usr/share/nginx/jty-apps"))
+        items = _checker("CMP-C")(repo)
+        assert any("只读" in item and "jty-apps" in item for item in items), items
+
+    def test_cmp_c_detects_wrong_routes_file_source(self, tmp_path: Path) -> None:
+        """红线 3：网关加载的路由规则文件来源必须是 deploy/nginx/jty-ai.conf。"""
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        original = "${JTY_GATEWAY_ROUTES_CONF:-./nginx/jty-ai.conf}:/etc/nginx/jty/jty-ai.conf:ro"
+        assert original in _read(path), "正样本前提不成立"
+        swapped = "${JTY_GATEWAY_ROUTES_CONF:-./nginx/synthetic_other.conf}:/etc/nginx/jty/jty-ai.conf:ro"
+        _write(path, _read(path).replace(original, swapped))
+        assert _checker("CMP-C")(repo), "CMP-C 未检出路由规则文件来源被替换"
+
+    def test_cmp_c_positive_gateway_passes(self, tmp_path: Path) -> None:
+        """正例：合成网关定义满足 K1，CMP-C 零违例（证明上面的反例不是靠恒真断言通过的）。"""
+        repo = _fixture_copy(tmp_path)
+        assert _checker("CMP-C")(repo) == []
+
+    # ---- 批次 20261210-2100-deploy-smoke：jty-extensions 须默认启动（契约 K1）----
+    def test_cmp_a_detects_profile_on_extensions(self, tmp_path: Path) -> None:
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        # 锚点带前导空行，只命中 jty-extensions 的**服务定义行**；不能用裸的 "  jty-extensions:\n"，
+        # 否则 jty-gateway.depends_on 下同名的缩进行也会被替换，导致编排无法解析（假检出）。
+        needle = "\n  jty-extensions:\n"
+        text = _read(path)
+        assert text.count(needle) == 1, f"正样本前提不成立：锚点出现 {text.count(needle)} 次"
+        _write(path, text.replace(needle, needle + '    profiles: ["jty-extensions"]\n'))
+        items = _checker("CMP-A")(repo)
+        assert any("profiles" in item for item in items), items
+        assert not any("无法解析" in item for item in items), items
+
     def test_file_detects_broken_yaml(self, tmp_path: Path) -> None:
         repo = _fixture_copy(tmp_path)
         _write(repo / "deploy" / "synthetic_broken.yaml", "a: [1, 2\nb: {\n")
         assert _checker("FILE")(repo), "FILE 未检出无法解析的 YAML"
+
+    # ---- 代码评审 P1-1：APP-A（产物目录不得残留多余的 dist 层）----
+    def test_app_a_detects_nested_dist_layer_in_env_example(self, tmp_path: Path) -> None:
+        """反例：.env.example 里写回「各含 dist/」的旧布局描述，必须被检出。"""
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / ".env.example"
+        _write(path, _read(path) + "# synthetic: 三个子目录各含 dist/。\n")
+        items = _checker("APP-A")(repo)
+        assert items, "APP-A 未检出 .env.example 中的多余 dist 层（守卫空转）"
+        assert any(".env.example" in item for item in items), items
+
+    def test_app_a_detects_nested_dist_layer_in_compose_comment(self, tmp_path: Path) -> None:
+        """反例：编排注释里写回 ``deploy/apps-dist/<应用名>/dist/``，必须被检出。"""
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        _write(
+            path,
+            _read(path) + "# synthetic: 构建后输出到 deploy/apps-dist/smart-query/dist/\n",
+        )
+        items = _checker("APP-A")(repo)
+        assert items, "APP-A 未检出编排注释中的多余 dist 层（守卫空转）"
+        assert any("docker-compose.jty.yml" in item for item in items), items
+
+    def test_app_a_detects_nginx_alias_with_dist_layer(self, tmp_path: Path) -> None:
+        """反例：网关别名写成 ``jty-apps/<app>/dist/``，必须被检出。"""
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "nginx" / "jty-ai.conf"
+        _write(
+            path,
+            _read(path) + "    location /apps/smart-query/ {\n"
+            "        alias /usr/share/nginx/jty-apps/smart-query/dist/;\n    }\n",
+        )
+        items = _checker("APP-A")(repo)
+        assert items, "APP-A 未检出 Nginx 别名中的多余 dist 层（守卫空转）"
+        assert any("jty-ai.conf" in item for item in items), items
+
+    def test_app_a_allows_direct_layout_mentions(self, tmp_path: Path) -> None:
+        """正例（OFF 一侧）：目录名本身含 dist 的 ``apps-dist/`` 与直出写法都不该被误报。"""
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        _write(
+            path,
+            _read(path)
+            + "# synthetic: 构建后输出到 deploy/apps-dist/smart-query（直出，无 dist 层）\n",
+        )
+        assert _checker("APP-A")(repo) == [], "APP-A 误报了直出布局的合法写法"
+
+    def test_excluded_dir_names_contains_upstream_base_dir(self) -> None:
+        """裁决 J4：基座目录名必须在遍历排除集合中。"""
+        assert "bisheng" in contract.EXCLUDED_DIR_NAMES
+
+    def test_file_ignores_unparseable_yaml_in_upstream_base_dir(self, tmp_path: Path) -> None:
+        """裁决 J4：基座目录 ``bisheng/`` 下的上游 YAML 无法解析时，不影响 FILE 分区结果。
+
+        模拟主仓形态：本地 clone 的上游源码里有 helm 模板（含 ``{{ }}``）与残缺的多文档
+        YAML，``yaml.safe_load`` 无法解析。它们不属本仓门禁范围（已 gitignore、不入库）。
+        """
+        repo = _fixture_copy(tmp_path)
+        upstream = repo / "bisheng" / "helm" / "templates"
+        upstream.mkdir(parents=True)
+        _write(upstream / "synthetic_upstream_template.yaml", "a: {{ .Values.synthetic }}\nb: [1, 2\n")
+        nested = repo / "bisheng" / "src" / "web"
+        nested.mkdir(parents=True)
+        _write(nested / "synthetic_nested.yaml", "x: [\n")
+        assert _checker("FILE")(repo) == [], "基座目录内的无法解析 YAML 不得导致 FILE 分区违例"
+
+    def test_file_still_detects_broken_yaml_outside_upstream_base_dir(self, tmp_path: Path) -> None:
+        """J4 的 OFF 一侧：排除基座目录不等于关闭检查——仓内自己的破损 YAML 仍须被检出，
+        且报错不涉及 ``bisheng`` 目录。"""
+        repo = _fixture_copy(tmp_path)
+        upstream = repo / "bisheng" / "helm"
+        upstream.mkdir(parents=True)
+        _write(upstream / "synthetic_upstream_template.yaml", "a: {{ .Values.synthetic }}\n")
+        _write(repo / "deploy" / "synthetic_broken.yaml", "a: [1, 2\nb: {\n")
+        items = _checker("FILE")(repo)
+        assert items, "仓内的破损 YAML 必须被检出（排除没有把检查关掉）"
+        assert any("deploy/synthetic_broken.yaml" in item for item in items), items
+        assert not any("bisheng/" in item for item in items), items
 
     def test_file_detects_oversized_file(self, tmp_path: Path) -> None:
         repo = _fixture_copy(tmp_path)
@@ -344,3 +507,9 @@ class TestRealRepository:
             if problems:
                 failures.append(f"{name}: {problems}")
         assert not failures, "真实仓存在契约违例：\n" + "\n".join(failures)
+
+    def test_app_a_real_repository_has_no_dist_layer(self) -> None:
+        """代码评审 P1-1：真实仓的部署契约文件不得残留 ``.../dist/`` 旧布局。"""
+        assert _checker("APP-A")(contract.REPO_ROOT) == [], (
+            "真实仓的部署契约文件仍有多余的 dist 层（直出布局下会导致三个应用 404）"
+        )

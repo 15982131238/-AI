@@ -15,16 +15,28 @@
    E_WRITE_NODE）。
 4. NATURAL JOIN 全树拦截（E_NATURAL_JOIN）。
 5. 全作用域禁 ``SELECT *`` / ``t.*``（仅豁免 ``COUNT(*)``，E_SELECT_STAR）。
-6. 物理表白名单（剔除 CTE 别名后校验全部 ``exp.Table``，E_UNAUTHORIZED_TABLE）；
-   表名比对之外**补库限定符判定**（Phase 1D 契约 K4）：``tbl.db`` 或 ``tbl.catalog``
+6. 物理表白名单（校验全部 ``exp.Table``，E_UNAUTHORIZED_TABLE）；表名比对之外
+   **补库限定符判定**（Phase 1D 契约 K4）：``tbl.db`` 或 ``tbl.catalog``
    非空时，库名段必须全部落在 ``allowed_databases`` 内；``allowed_databases`` 为
    ``None`` 或空集时任何库限定符即拒（Fail-Closed）——违规码仍为
    E_UNAUTHORIZED_TABLE。
+6a. **CTE 作用域可见性判定**（20261210-2100-deploy-smoke 批次破口修复）：基线实现
+   把全部 CTE 名收成**扁平集合**，凡表引用名等于任一 CTE 名即整体豁免校验——
+   同名 CTE 可把物理表（带库限定符的表、院级专属视图）包起来逃过白名单 / 库名 /
+   院级专属 / RLS 改写。修复后判定一个表引用是否为「CTE 引用」必须**同时**满足：
+   ① 引用不带库 / catalog 限定符；② 该名字在**引用所处位置可见**——在第 k 个 CTE
+   的定义体内只可见第 1~k-1 个（更早定义的）CTE，非递归 WITH 时看不见自己也
+   看不见后面定义的；在主查询中可见全部 CTE。其余一切表引用一律按物理表处理
+   （Fail-Closed：宁可多校验，不可漏校验），完整走库名判定 / 白名单 / 院级专属 /
+   RLS 原位改写，并计入被引用表清单。
 6b. 院级专属视图判定（Phase 1D 契约 K4 / 裁决 J2）：**在违规收集阶段**，若调用方
    传入受限视野（``allowed_dept_ids is not None``，空列表仍由改写阶段报
    E_EMPTY_DEPT_SCOPE）而查询命中 ``academy_only_tables`` → 直接拒绝
    （E_ACADEMY_ONLY_TABLE），绝不进入 RLS 改写（四审计视图收归院级专属，
    不做行级收敛的降级放行）。
+6c. **递归查询（``WITH RECURSIVE``）一律拒绝**（E_RECURSIVE_CTE）：现有契约与
+   夹具均未要求支持递归查询，取最保守口径（Fail-Closed）直接拒，文案为通俗
+   中文、不含任何技术细节。
 7. PII 列黑名单（全作用域全部 ``exp.Column``，E_PII_COLUMN）。
 8. 危险函数拦截（覆盖内置 ``exp.Func`` 与未识别 ``exp.Anonymous``，
    E_DANGEROUS_FUNC）。
@@ -66,6 +78,27 @@ CODE_ACADEMY_ONLY_TABLE = "E_ACADEMY_ONLY_TABLE"
 CODE_PII_COLUMN = "E_PII_COLUMN"
 CODE_DANGEROUS_FUNC = "E_DANGEROUS_FUNC"
 CODE_EMPTY_DEPT_SCOPE = "E_EMPTY_DEPT_SCOPE"
+CODE_RECURSIVE_CTE = "E_RECURSIVE_CTE"
+
+# ---------------------------------------------------------------------------
+# 用户可见文案（固定中文，F6）
+#
+# 问数页是「领导专属」页面，最常见路径是照输入框里的示例输入；
+# 基线实现把 sqlglot 的异常原文（含终端转义序列与语句回显）和 AST 类名
+# 直接拼进用户可见文案，属内部细节泄漏。此处集中收敛为三条固定中文：
+#   * 通俗可行动：说明「怎么改」而不是「解析器报了什么」；
+#   * 不含英文异常原文 / 语法树类名 / 终端转义序列；
+#   * 不回显用户语句。
+# 违规码与判定逻辑不受影响（文案仅在违规码之后附加）。
+# ---------------------------------------------------------------------------
+MESSAGE_PARSE = (
+    "SQL 语句无法识别，请检查语法后重试"
+    "（本页面只接受一条查询语句，可参照输入框中的示例，示例前的说明文字不需要输入）"
+)
+MESSAGE_NON_SELECT_ROOT = "仅允许只读查询语句，不接受其它类型的语句"
+MESSAGE_WRITE_NODE = "语句中包含不允许的写入、删除或结构变更操作"
+#: 递归查询（``WITH RECURSIVE``）提示：通俗中文，不含英文关键字与语法树类名
+MESSAGE_RECURSIVE_CTE = "暂不支持循环引用自身的查询语句，请改写为普通查询后重试"
 
 # ---------------------------------------------------------------------------
 # 禁止的写 / DDL / 锁 / 事务节点（派单 K1 逐字清单；属性缺失时自动跳过，
@@ -145,6 +178,89 @@ def _normalize_func_name(raw: str) -> str:
     return raw.strip(_FN_NAME_STRIP_CHARS).lower()
 
 
+# ---------------------------------------------------------------------------
+# CTE 作用域可见性（20261210-2100-deploy-smoke 批次破口修复）
+#
+# 判定一个表引用是不是「CTE 引用」，必须**同时**满足两条：
+#   ① 引用不带库 / catalog 限定符（带限定符在 MySQL 中一律解析为物理表）；
+#   ② 该名字在**引用所处位置可见**：
+#      - 在第 k 个 CTE 的定义体内 → 只可见第 1~k-1 个（更早定义的）CTE；
+#        非递归 WITH 时看不见自己，也看不见后面定义的 CTE；
+#      - 在主查询中 → 可见全部 CTE。
+# 其余一切表引用都按物理表处理（Fail-Closed：宁可多校验，不可漏校验）。
+# ---------------------------------------------------------------------------
+
+#: sqlglot 把 WITH 子句挂在查询节点的 ``with_`` 参数上（不是 ``with``）
+_WITH_ARG_KEY = "with_"
+
+
+def _iter_value_expressions(value: object):
+    """展开参数值中的表达式（列表型参数逐项展开；非表达式值跳过）。"""
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, exp.Expression):
+                yield item
+    elif isinstance(value, exp.Expression):
+        yield value
+
+
+def _with_cte_parts(node: exp.Expression) -> list[exp.CTE]:
+    """取出查询节点上的 WITH 子句所定义的 CTE 列表（按定义顺序）。"""
+    with_node = node.args.get(_WITH_ARG_KEY)
+    if not isinstance(with_node, exp.With):
+        return []
+    return [cte for cte in with_node.expressions if isinstance(cte, exp.CTE)]
+
+
+def _iter_table_scopes(root: exp.Expression) -> list[tuple[exp.Table, frozenset[str]]]:
+    """遍历 AST，产出 ``(表节点, 该引用位置可见的 CTE 名集合)``。
+
+    可见性规则（MySQL 语义，见本文件模块注释 6a）：
+    - 主查询可见本 WITH 全部 CTE；
+    - 第 k 个 CTE 的定义体内只可见第 1~k-1 个（更早定义的）CTE；
+    - 非递归 WITH 时 CTE 体内看不见自己，也看不见后面定义的 CTE；
+    - 嵌套 WITH 的作用域只在其所在查询（含其 CTE 体内）内有效，不外泄。
+
+    拿不准的一律按物理表处理（可见集合中查不到 → 交给调用方按物理表校验）。
+    """
+    collected: list[tuple[exp.Table, frozenset[str]]] = []
+
+    def visit(node: exp.Expression, visible: frozenset[str]) -> None:
+        if isinstance(node, exp.Table):
+            collected.append((node, visible))
+            return
+        if isinstance(node, (exp.Select, exp.SetOperation, exp.Subquery)):
+            ctes = _with_cte_parts(node)
+            names = [n for n in ((c.alias_or_name or "").lower() for c in ctes) if n]
+            # CTE 体内：只可见更早定义的 CTE（非递归时也看不见自己）
+            for index, cte in enumerate(ctes):
+                visit(cte.this, visible | frozenset(names[:index]))
+            inner_visible = visible | frozenset(names)
+            if isinstance(node, exp.Subquery):
+                visit(node.this, inner_visible)
+                return
+            for key, value in node.args.items():
+                if key == _WITH_ARG_KEY:
+                    continue
+                for child in _iter_value_expressions(value):
+                    visit(child, inner_visible)
+            return
+        if isinstance(node, exp.With):
+            # 兜底：WITH 出现在查询节点之外时的处理（CTE 名不加入外层可见集，
+            # 即外层同名引用按物理表校验——Fail-Closed 方向）。
+            ctes = [c for c in node.expressions if isinstance(c, exp.CTE)]
+            names = [n for n in ((c.alias_or_name or "").lower() for c in ctes) if n]
+            for index, cte in enumerate(ctes):
+                visit(cte.this, visible | frozenset(names[:index]))
+            return
+        for value in node.args.values():
+            for child in _iter_value_expressions(value):
+                visit(child, visible)
+
+    visit(root, frozenset())
+    return collected
+
+
 class SQLSecurityGate:
     """确定性 sqlglot AST 安全门禁（红线 6；契约 K1）。
 
@@ -210,11 +326,13 @@ class SQLSecurityGate:
             statements = [
                 s for s in sqlglot.parse(raw_sql, read=self.dialect) if s is not None
             ]
-        except (SqlglotError, RecursionError) as exc:
+        except (SqlglotError, RecursionError):
+            # F6：用户可见文案不得含解析器异常原文、终端转义序列或语句回显；
+            # 违规码与 Fail-Closed 行为不变（内部细节仅供服务端排查，不入文案）。
             return GateResult(
                 False,
                 None,
-                [f"{CODE_PARSE}: SQL 语法解析失败: {exc}"],
+                [f"{CODE_PARSE}: {MESSAGE_PARSE}"],
                 [],
             )
 
@@ -231,22 +349,32 @@ class SQLSecurityGate:
 
         # -- 3) 只读根节点 --------------------------------------------------
         if not isinstance(ast, _ALLOWED_ROOT_TYPES):
+            # F6：不向用户暴露语法树类名（如 Column）
             return GateResult(
                 False,
                 None,
-                [
-                    f"{CODE_NON_SELECT_ROOT}: 仅允许只读 SELECT/集合查询，"
-                    f"拒绝 {type(ast).__name__}"
-                ],
+                [f"{CODE_NON_SELECT_ROOT}: {MESSAGE_NON_SELECT_ROOT}"],
                 [],
             )
+
+        # -- 3b) 递归查询（WITH RECURSIVE）一律拒绝（Fail-Closed）------------
+        #    现有契约与夹具均未要求支持递归查询；递归语义下的「自引用即 CTE」
+        #    判定会与同名遮蔽破口纠缠，故取最保守口径：整体拒绝。
+        #    文案为通俗中文，不含英文关键字与语法树类名。
+        for with_node in ast.find_all(exp.With):
+            if with_node.args.get("recursive"):
+                return GateResult(
+                    False,
+                    None,
+                    [f"{CODE_RECURSIVE_CTE}: {MESSAGE_RECURSIVE_CTE}"],
+                    [],
+                )
 
         # -- 4) 全树写节点（含 CTE 隐藏写）与 NATURAL JOIN -------------------
         for node in ast.walk():
             if isinstance(node, FORBIDDEN_NODE_TYPES):
-                violations.append(
-                    f"{CODE_WRITE_NODE}: 检测到禁止的语法节点: {type(node).__name__}"
-                )
+                # F6：不向用户暴露语法树节点类名（如 Delete）
+                violations.append(f"{CODE_WRITE_NODE}: {MESSAGE_WRITE_NODE}")
             if isinstance(node, exp.Join):
                 method = node.args.get("method")
                 if method and "NATURAL" in str(method).upper():
@@ -259,15 +387,19 @@ class SQLSecurityGate:
                     f"{CODE_SELECT_STAR}: 禁止使用 SELECT *，请显式指定查询字段"
                 )
 
-        # -- 6) 物理表白名单（剔除 CTE 别名；表名之外补库限定符判定）---------
-        cte_names = {
-            cte.alias_or_name.lower() for cte in ast.find_all(exp.CTE) if cte.alias_or_name
-        }
+        # -- 6) 物理表白名单（CTE 作用域可见性 + 库限定符判定）-----------------
+        #    CTE 引用判定必须同时满足：① 不带库 / catalog 限定符；
+        #    ② 该名字在**引用所处位置可见**（见 _iter_table_scopes 注释）。
+        #    其余一律按物理表处理（Fail-Closed），并计入被引用表清单。
         target_table_nodes: list[exp.Table] = []
         physical_tables: set[str] = set()
-        for tbl in ast.find_all(exp.Table):
+        for tbl, visible_ctes in _iter_table_scopes(ast):
             tname = (tbl.name or "").lower()
-            if not tname or tname in cte_names:
+            if not tname:
+                continue
+            has_qualifier = bool((tbl.db or "").strip() or (tbl.catalog or "").strip())
+            if not has_qualifier and tname in visible_ctes:
+                # CTE 引用（非物理表）：不计入引用表清单，不做 RLS 改写
                 continue
             physical_tables.add(tname)
             # 库限定符判定（Phase 1D 契约 K4）：db/catalog 任一段非空即须逐段

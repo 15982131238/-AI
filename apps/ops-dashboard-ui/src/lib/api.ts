@@ -24,6 +24,32 @@ export class AuditViewFetchError extends Error {
   }
 }
 
+/**
+ * 鉴权类失败（401 未登录 / 403 已登录但无权限）：
+ * 与普通拉取失败区分，看板据此渲染固定中文提示页（登录失效不得被引导去「联系管理员开通」）。
+ */
+export class AuditViewAuthError extends Error {
+  /** 401 → 'unauthenticated'（登录已失效）；403 → 'denied'（无权访问） */
+  readonly reason: 'unauthenticated' | 'denied';
+
+  constructor(reason: 'unauthenticated' | 'denied', message: string) {
+    super(message);
+    this.name = 'AuditViewAuthError';
+    this.reason = reason;
+  }
+}
+
+/** HTTP 状态码 → 鉴权失败原因（401/403），其余状态返回 null。 */
+export function authReasonOfStatus(status: number): 'unauthenticated' | 'denied' | null {
+  if (status === 401) {
+    return 'unauthenticated';
+  }
+  if (status === 403) {
+    return 'denied';
+  }
+  return null;
+}
+
 /** K3 响应外壳运行时校验（Fail-Closed：形态不符即报错，不渲染脏数据） */
 export function isAuditViewResponse(value: unknown): value is AuditViewResponse {
   if (typeof value !== 'object' || value === null) {
@@ -71,6 +97,10 @@ export async function fetchAuditView(
     throw new AuditViewFetchError(`视图 ${viewName} 网络请求失败：${String(cause)}`);
   }
   if (!resp.ok) {
+    const authReason = authReasonOfStatus(resp.status);
+    if (authReason !== null) {
+      throw new AuditViewAuthError(authReason, `视图 ${viewName} 鉴权失败：${resp.status}`);
+    }
     throw new AuditViewFetchError(`视图 ${viewName} 拉取失败：HTTP ${resp.status}`);
   }
   let payload: unknown;

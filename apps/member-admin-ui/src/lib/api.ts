@@ -6,7 +6,8 @@
  * - 技术路径与后端线格式字段名只允许出现在本文件；组件层一律使用映射后
  *   的驼峰领域模型与中文文案，用户可见面零技术术语（ui-spec §6-8）；
  * - 后端英文报文一律不透出：409 业务错误仅取 detail 中的人工中文说明，
- *   其余状态一律映射为固定中文话术（含 401/403 统一转无权访问页）。
+ *   其余状态一律映射为固定中文话术（401 与 403 区分为两类鉴权错误，
+ *   分别转「登录已失效」页与「无权访问」页）。
  */
 
 const BASE = '/ext-api/v1/admin/members';
@@ -122,7 +123,16 @@ export interface ImportConfirmResult {
  * 错误模型：组件层只消费 ApiError.message（中文），永不接触原始报文
  * ------------------------------------------------------------------------- */
 
-export type ApiErrorKind = 'denied' | 'business' | 'server' | 'network';
+/**
+ * 错误类别：
+ * - `unauthenticated`：401 未登录 / 会话已失效 → 固定「登录已失效」提示页；
+ * - `denied`：403 已登录但无权限 → 固定「无权访问」提示页。
+ * 两者必须区分（登录过期不得被引导去「联系管理员开通」）。
+ */
+export type ApiErrorKind = 'unauthenticated' | 'denied' | 'business' | 'server' | 'network';
+
+/** 401 / 403 两类鉴权错误的种类（组件层据此选择固定中文提示页）。 */
+export type AuthFailureKind = 'unauthenticated' | 'denied';
 
 export class ApiError extends Error {
   readonly kind: ApiErrorKind;
@@ -138,6 +148,7 @@ export class ApiError extends Error {
 }
 
 const DENIED_MESSAGE = '您没有访问本页面的权限，请联系管理员开通';
+const UNAUTHENTICATED_MESSAGE = '登录已失效';
 const SERVER_MESSAGE = '服务暂时不可用，请稍后重试';
 const NETWORK_MESSAGE = '网络连接异常，请检查网络后重试';
 const INVALID_INPUT_MESSAGE = '填写的内容有误，请检查后重试';
@@ -161,9 +172,26 @@ function readErrorDetail(body: unknown): { code: string; message: string } | nul
   return { code, message };
 }
 
+/**
+ * 鉴权类错误判定（纯函数，供单测覆盖）：
+ * 401 → `unauthenticated`（登录已失效），403 → `denied`（无权访问）；
+ * 其余错误类别一律返回 null（按普通业务/服务错误处理）。
+ */
+export function authErrorKind(error: unknown): AuthFailureKind | null {
+  if (error instanceof ApiError) {
+    if (error.kind === 'unauthenticated' || error.kind === 'denied') {
+      return error.kind;
+    }
+  }
+  return null;
+}
+
 /** 状态码 → 统一中文错误（纯函数，供单测覆盖）。 */
 export function mapStatusToError(status: number, body: unknown): ApiError {
-  if (status === 401 || status === 403) {
+  if (status === 401) {
+    return new ApiError('unauthenticated', UNAUTHENTICATED_MESSAGE);
+  }
+  if (status === 403) {
     return new ApiError('denied', DENIED_MESSAGE);
   }
   if (status === 409) {
@@ -216,7 +244,8 @@ interface WireMemberItem {
   dept_name: string;
   role: string;
   role_label: string;
-  email: string;
+  /** 后端契约：邮箱可为空（新建时选填、导入模板邮箱列可空）——线格式保留 null。 */
+  email: string | null;
   phone_masked: string;
   status: string;
   status_label: string;
@@ -272,7 +301,8 @@ export function mapMemberItem(wire: WireMemberItem): MemberItem {
     deptName: wire.dept_name,
     role: wire.role,
     roleLabel: wire.role_label,
-    email: wire.email,
+    // 映射边界归一：后端可空邮箱一律归一为空串，组件层类型保持 string
+    email: wire.email ?? '',
     phoneMasked: wire.phone_masked,
     status: wire.status,
     statusLabel: wire.status_label,
@@ -403,7 +433,8 @@ export const IMPORT_TEMPLATE_FILENAME = '成员导入模板.csv';
 export async function downloadImportTemplate(): Promise<void> {
   let response: Response;
   try {
-    response = await fetch(`${BASE}/import-template`, { credentials: 'include' });
+    // 后端端点为 /v1/admin/members/members/import-template（ROUTER_PREFIX + 端点装饰器）
+    response = await fetch(`${BASE}/members/import-template`, { credentials: 'include' });
   } catch {
     throw new ApiError('network', NETWORK_MESSAGE);
   }

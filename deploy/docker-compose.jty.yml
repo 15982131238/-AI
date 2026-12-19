@@ -11,8 +11,13 @@
 #      git clone -b v3.0.2 --depth 1 https://github.com/dataelement/bisheng.git bisheng
 #   3. 启动前先落补丁（基座源码本地打补丁，避免改上游 clone 的动作散落）：
 #      python scripts/bisheng_patches.py apply --clone bisheng
-#   4. 启动：docker compose -f deploy/docker-compose.jty.yml up -d
-#      jty-extensions 默认不启动，加 --profile jty-extensions 启用
+#   4. 准备网关 TLS 证书：把证书与私钥放入 deploy/certs/（文件名 tls-cert.pem / tls-key.pem），
+#      或用 JTY_GATEWAY_TLS_CERT_DIR 指向其它目录。证书与私钥不入库（红线 7）。
+#   5. 准备三个自研前端的构建产物：构建后输出到 deploy/apps-dist 下的 <应用名> 子目录
+#      （smart-query / ops-dashboard / member-admin），目录不存在时对应页面返回 404。
+#      产物为**直出布局**：该子目录下直接是 index.html、favicon.svg 与 assets/，没有 dist 这一层。
+#   6. 启动：docker compose -f deploy/docker-compose.jty.yml up -d
+#      jty-extensions 与 jty-gateway 默认随编排启动（网关的 /ext-api/ 上游依赖扩展服务）
 #
 # 三 CVE 防护落点（Phase 0 要求 100% 阻断）：
 #   CVE-2026-130840（硬编码 JWT 密钥）→ v3.0.2 已废除代码内默认密钥（官方 config.yaml
@@ -345,9 +350,9 @@ services:
   # 端口契约 8090（deploy/nginx/jty-ai.conf:19 upstream jty_extensions → jty-extensions:8090）。
   # 镜像由本仓 jty-extensions/Dockerfile 自建（K8），依赖单一真源为
   # jty-extensions/requirements.txt（K7）；部署机无需预拉取镜像，compose 直接构建。
-  # 启用方式：docker compose -f deploy/docker-compose.jty.yml --profile jty-extensions up -d
+  # 默认随编排启动（不再挂 profile）：统一入口网关 jty-gateway 的 /ext-api/ 上游就是本服务，
+  # 网关启动时上游必须存在（批次 20261210-2100-deploy-smoke 契约 K1）。
   jty-extensions:
-    profiles: ["jty-extensions"]
     build:
       context: ${JTY_EXTENSIONS_BUILD_CONTEXT:-../jty-extensions}
       dockerfile: Dockerfile
@@ -385,5 +390,40 @@ services:
     restart: unless-stopped
     cap_drop:
       - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # ── jty-gateway（统一入口网关：Nginx 同域入口，加载 deploy/nginx/jty-ai.conf）────────
+  # 对外只暴露这一个入口（默认 443）：工作台 / 管理后台 / 三个自研应用 / 技能拦截 403(40301) /
+  # /api/（基座后端）/ /ext-api/（jty-extensions）。路由规则的唯一真源是 deploy/nginx/jty-ai.conf，
+  # 本机模拟器 scripts/gateway_sim.py 与路由一致性断言 scripts/assert_gateway_routes.py 均以它为准。
+  # 本文件未加 cap_drop / 非 root 用户等加固项：官方 nginx 镜像以 root 启动主进程后再为工作进程
+  # 降权，丢弃全部 capability 是否影响启动**未经验证**（本机无 Docker），留待部署机冒烟时确定。
+  # 配置、证书与静态产物一律只读挂载。
+  jty-gateway:
+    image: ${JTY_GATEWAY_IMAGE:-nginx:1.30-alpine}
+    container_name: jty-gateway
+    ports:
+      - "${JTY_GATEWAY_PORT:-443}:443"
+    volumes:
+      # 主配置：必须**直接覆盖**容器内 /etc/nginx/nginx.conf —— 官方镜像启动时加载的正是这个
+      # 路径，挂到别的位置不会被读取。主配置内部 include /etc/nginx/jty/jty-ai.conf。
+      - ${JTY_GATEWAY_MAIN_CONF:-./nginx/nginx.conf}:/etc/nginx/nginx.conf:ro
+      # 同域统一入口的路由规则（唯一真源）
+      - ${JTY_GATEWAY_ROUTES_CONF:-./nginx/jty-ai.conf}:/etc/nginx/jty/jty-ai.conf:ro
+      # TLS 证书与私钥（不入库；目录内需有 tls-cert.pem 与 tls-key.pem 两个文件）
+      - ${JTY_GATEWAY_TLS_CERT_DIR:-./certs}:/etc/nginx/jty-tls:ro
+      # 基座双前端的构建产物（上游前端镜像内的目录名与本处不同，故从宿主机挂载到
+      # jty-ai.conf 约定的路径；client 需以 /workspace 为基路径构建，见该文件第 1b 节注释）
+      - ${BISHENG_CLIENT_BUILD_DIR:-../bisheng/src/frontend/client/build}:/usr/share/nginx/bisheng/client/build:ro
+      - ${BISHENG_PLATFORM_BUILD_DIR:-../bisheng/src/frontend/platform/build}:/usr/share/nginx/bisheng/platform/build:ro
+      # 三个自研前端的构建产物（deploy/apps-dist 下的 <应用名> 子目录，直出布局、无 dist 层）
+      - ${JTY_APPS_DIST_DIR:-./apps-dist}:/usr/share/nginx/jty-apps:ro
+    depends_on:
+      bisheng-backend:
+        condition: service_started
+      jty-extensions:
+        condition: service_started
+    restart: unless-stopped
     security_opt:
       - no-new-privileges:true

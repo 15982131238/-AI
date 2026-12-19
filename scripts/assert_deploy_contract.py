@@ -12,10 +12,14 @@
     IMG-A  Dockerfile 满足 K8 各条（基础镜像/ENV/WORKDIR/安装顺序/非 root/EXPOSE/CMD）
     IMG-B  .dockerignore 最小排除集
     IMG-C  语义口径文件存在 + app/main.py 含 `app = create_app()`（import 即 Fail-Closed）
-    CMP-A  compose 可解析 + jty-extensions 服务满足 K9 全部条目 + 与 Nginx upstream 一致
+    CMP-A  compose 可解析 + jty-extensions 服务满足 K9 全部条目（默认启动，不挂 profiles）
+           + jty-gateway 网关服务满足 K1 + 与 Nginx upstream 一致
     CMP-B  后端/worker 的补丁挂载容器目标齐备 + bisheng-patches 全部补丁目标 ⊆ 挂载集合
+    CMP-C  统一入口网关 jty-gateway 满足 K1（只读挂载 / 端口 / 依赖两个上游 / 不 build）
     ENV-A  compose 引用到的变量都在 .env.example 有定义；未被引用的键仅允许显式保留清单
     ENV-B  敏感名变量的值必须是占位或空；基座镜像锁定 :v3.0.2；全文件无 beta / v3.1
+    APP-A  部署契约文件里的产物目录**不得出现多余的 dist 层**（三个自研前端为直出布局：
+           deploy/apps-dist/<应用名>/ 下直接是 index.html、favicon.svg 与 assets/）
     CI-A   ci-security.yml 要点（单一真源安装行 + bandit + pytest）
     CI-B   ci-image.yml 要点（构建 + Fail-Closed 负向 + 冒烟）与触发器
     FILE   全仓 .yml/.yaml 可 safe_load；.gitleaks.toml 可解析；无 >2048KB 文件；
@@ -148,6 +152,30 @@ RANGE_TOKENS: tuple[str, ...] = (">=", "~=", "<=", ">", "<", "!=")
 #: 若该目录下出现被 git 跟踪（进入索引，含 git add -N）的路径，等于豁免被用于
 #: 掩盖已跟踪内容，必须判违例（批次 20261207-2103-launch-blockers 裁决 J9/J11）。
 TRACKED_PRODUCT_DIR = "_branch_products/"
+
+#: APP-A 扫描的部署契约文件（相对仓库根）。
+#: 这四个文件是部署机操作员真正会照着准备产物的地方；网关别名的唯一真源
+#: （deploy/nginx/jty-ai.conf）与操作手册（deploy/README.md）一并纳入，
+#: 避免"改了手册、忘了编排"这类单边漂移再次无门禁漏过。
+APPS_DIST_CONTRACT_FILES: tuple[str, ...] = (
+    "deploy/docker-compose.jty.yml",
+    "deploy/.env.example",
+    "deploy/README.md",
+    "deploy/nginx/jty-ai.conf",
+)
+
+#: APP-A 的漂移形态正则：**独立成词**的 ``dist/`` 目录层。
+#:
+#: 意图：三个自研前端的构建产物为**直出布局** —— ``deploy/apps-dist/<应用名>/`` 下
+#: 直接是 ``index.html``、``favicon.svg`` 与 ``assets/``，**没有 dist 这一层**；
+#: 网关别名 ``alias /usr/share/nginx/jty-apps/<app>/;``（deploy/nginx/jty-ai.conf，
+#: NG-21）与之一致。若契约文件里仍写着 ``.../dist/``，操作员照抄准备产物，
+#: 网关别名将取不到 index.html，三个自研应用会全部 404。
+#:
+#: 正则 ``(?<![\w\-])dist/``：左侧不得紧邻词字符或连字符 —— 于是目录名本身含 dist 的
+#: ``apps-dist/`` **不命中**（它不是"多出来的一层"），而 ``<应用名>/dist/``、
+#: ``各含 dist/``、``jty-apps/smart-query/dist/`` 等真正的多余层一律命中。
+APPS_DIST_LAYER_RE = re.compile(r"(?<![\w\-])dist/")
 
 
 # ---------------------------------------------------------------------------
@@ -288,9 +316,19 @@ def _workflow_run_text(workflow: dict) -> str:
     return "\n".join(chunks)
 
 
+#: 遍历仓内文件时排除的目录名（任一层级命中即跳过）。
+#: bisheng：上游 BISHENG v3.0.2 只读基座的本地 clone（已 gitignore、不入库）。其内的上游
+#: helm 模板与多文档 YAML 不属本仓门禁范围，与 .gitleaks.toml 对 `^bisheng/` 的豁免同理
+#: （批次 20261210-2100-deploy-smoke 裁决 J4：此前未排除，导致在主仓根目录运行时把上游
+#: 模板当成「无法解析」而失败）。
+EXCLUDED_DIR_NAMES: frozenset[str] = frozenset(
+    {".git", "node_modules", "_branch_products", ".venv", "dist", "__pycache__", "bisheng"}
+)
+
+
 def _repo_files(root: Path, suffixes: Iterable[str]) -> list[Path]:
-    """列出仓内指定后缀的文件（排除 .git / node_modules / _branch_products / .venv）。"""
-    excluded = {".git", "node_modules", "_branch_products", ".venv", "dist", "__pycache__"}
+    """列出仓内指定后缀的文件（排除 EXCLUDED_DIR_NAMES 中的目录）。"""
+    excluded = EXCLUDED_DIR_NAMES
     out: list[Path] = []
     for path in sorted(root.rglob("*")):
         if not path.is_file():
@@ -303,8 +341,8 @@ def _repo_files(root: Path, suffixes: Iterable[str]) -> list[Path]:
 
 
 def _all_files(root: Path) -> list[Path]:
-    """仓内全部文件（排除 .git / node_modules / _branch_products / .venv 等）。"""
-    excluded = {".git", "node_modules", "_branch_products", ".venv", "dist", "__pycache__"}
+    """仓内全部文件（排除 EXCLUDED_DIR_NAMES 中的目录）。"""
+    excluded = EXCLUDED_DIR_NAMES
     out: list[Path] = []
     for path in sorted(root.rglob("*")):
         if not path.is_file():
@@ -504,8 +542,10 @@ def check_cmp_a(root: Path) -> list[str]:
         return ["编排中缺少 jty-extensions 服务"]
 
     profiles = service.get("profiles") or []
-    if "jty-extensions" not in profiles:
-        problems.append("jty-extensions 服务缺少 profiles: [\"jty-extensions\"]")
+    if profiles:
+        problems.append(
+            f"jty-extensions 服务不得挂 profiles（须默认启动，统一入口网关的上游依赖它）: {profiles!r}"
+        )
     if service.get("container_name") != "jty-extensions":
         problems.append(f"jty-extensions 容器名被改动: {service.get('container_name')!r}")
     build = service.get("build") or {}
@@ -602,6 +642,70 @@ def check_cmp_b(root: Path) -> list[str]:
     return problems
 
 
+def check_cmp_c(root: Path) -> list[str]:
+    """CMP-C：统一入口网关 jty-gateway 满足 K1（批次 20261210-2100-deploy-smoke）。
+
+    只断言契约明文规定的条目；镜像版本号等可调实现细节不作硬约束（经 JTY_GATEWAY_IMAGE 调整）。
+    """
+    problems: list[str] = []
+    compose_path = root / "deploy" / "docker-compose.jty.yml"
+    if not compose_path.is_file():
+        return [f"缺少编排文件: {compose_path}"]
+    try:
+        compose = _read_yaml(compose_path)
+    except yaml.YAMLError as exc:
+        return [f"编排文件无法解析: {exc}"]
+    if not isinstance(compose, dict):
+        return ["编排文件顶层结构不是映射"]
+    service = _compose_service(compose, "jty-gateway")
+    if service is None:
+        return ["编排中缺少 jty-gateway 服务（统一入口网关，契约 K1）"]
+    if service.get("container_name") != "jty-gateway":
+        problems.append(f"jty-gateway 容器名被改动: {service.get('container_name')!r}")
+    if list(service.get("ports") or []) != ["${JTY_GATEWAY_PORT:-443}:443"]:
+        problems.append(f"jty-gateway 端口发布不符: {service.get('ports')!r}")
+
+    volumes = service.get("volumes")
+    if not isinstance(volumes, list):
+        problems.append("jty-gateway 的 volumes 必须是列表")
+        volumes = []
+    masked = [(re.sub(r"\$\{[^}]*\}", "VAREXPR", item) if isinstance(item, str) else "") for item in volumes]
+    targets = [parts[1] for parts in (item.split(":") for item in masked) if len(parts) >= 2]
+    read_only = {
+        parts[1]: parts[-1] == "ro"
+        for parts in (item.split(":") for item in masked)
+        if len(parts) >= 2
+    }
+    for required in ("/etc/nginx/nginx.conf", "/etc/nginx/jty/jty-ai.conf", "/usr/share/nginx/jty-apps"):
+        if required not in targets:
+            problems.append(f"jty-gateway 未挂载契约要求的目标: {required}")
+        elif not read_only.get(required):
+            problems.append(f"jty-gateway 的挂载必须是只读（:ro）: {required}")
+    if service.get("build") is not None:
+        problems.append("jty-gateway 应使用官方 Nginx 镜像，不应在编排内 build")
+    if "${JTY_GATEWAY_IMAGE" not in str(service.get("image")):
+        problems.append("jty-gateway 的 image 须引用 ${JTY_GATEWAY_IMAGE}")
+
+    depends = service.get("depends_on")
+    if not isinstance(depends, dict):
+        problems.append("jty-gateway 的 depends_on 必须是映射")
+    else:
+        for upstream in ("bisheng-backend", "jty-extensions"):
+            if upstream not in depends:
+                problems.append(f"jty-gateway 的 depends_on 缺少 {upstream}（契约 K1）")
+
+    # 红线 3：网关加载的路由规则文件必须是 deploy/nginx/jty-ai.conf（40301 拦截层的所在），
+    # 否则拦截层可能被换成别的文件而不被发现。
+    routes_mount = next((item for item in volumes if isinstance(item, str) and item.endswith(":/etc/nginx/jty/jty-ai.conf:ro")), None)
+    if routes_mount is not None:
+        source = re.sub(r"\$\{[A-Z_]+:-([^}]*)\}", r"\1", routes_mount.split(":/etc/nginx")[0])
+        if source.lstrip("./") != "nginx/jty-ai.conf":
+            problems.append(f"jty-gateway 的路由规则文件来源应为 deploy/nginx/jty-ai.conf，实得 {source!r}")
+    if service.get("restart") != "unless-stopped":
+        problems.append(f"jty-gateway 的 restart 应为 unless-stopped，实得 {service.get('restart')!r}")
+    return problems
+
+
 def check_env_a(root: Path) -> list[str]:
     """ENV-A：compose 引用的变量都在 .env.example 定义；未引用键仅允许显式保留清单。"""
     problems: list[str] = []
@@ -644,6 +748,38 @@ def check_env_b(root: Path) -> list[str]:
     for token in ("beta", "v3.1"):
         if token in lowered:
             problems.append(f".env.example 出现被禁版本标识: {token}")
+    return problems
+
+
+def check_app_a(root: Path) -> list[str]:
+    """APP-A：部署契约文件里的产物目录不得出现多余的 dist 层（直出布局）。
+
+    见 ``APPS_DIST_LAYER_RE`` 的意图说明：三个自研前端的构建产物是直出布局
+    （``deploy/apps-dist/<应用名>/`` 下直接是 index.html、favicon.svg 与 assets/），
+    与网关别名 ``alias /usr/share/nginx/jty-apps/<app>/;`` 一致；契约文件里若残留
+    ``.../dist/`` 形态，操作员照抄就会导致三个应用全部 404。
+    """
+    problems: list[str] = []
+    scanned = 0
+    for rel in APPS_DIST_CONTRACT_FILES:
+        path = root / rel
+        if not path.is_file():
+            # 文件不存在（合成夹具可能不含 README）→ 跳过，不作违例，
+            # 但只要一个都没扫到就说明守卫可能空转，故在末尾统一兜底。
+            continue
+        scanned += 1
+        for lineno, line in enumerate(_read_text(path).splitlines(), 1):
+            if APPS_DIST_LAYER_RE.search(line):
+                problems.append(
+                    f"产物目录出现多余的 dist 层（三个自研前端为直出布局，无 dist 层）: "
+                    f"{rel}:{lineno}: {line.strip()}"
+                )
+    if scanned == 0:
+        problems.append(
+            "未找到任何部署契约文件（"
+            + "、".join(APPS_DIST_CONTRACT_FILES)
+            + "），APP-A 守卫无法生效"
+        )
     return problems
 
 
@@ -776,8 +912,10 @@ SECTION_CHECKS: tuple[tuple[str, Callable[[Path], list[str]]], ...] = (
     ("IMG-C", check_img_c),
     ("CMP-A", check_cmp_a),
     ("CMP-B", check_cmp_b),
+    ("CMP-C", check_cmp_c),
     ("ENV-A", check_env_a),
     ("ENV-B", check_env_b),
+    ("APP-A", check_app_a),
     ("CI-A", check_ci_a),
     ("CI-B", check_ci_b),
     ("FILE", check_file),
@@ -843,6 +981,11 @@ def _canary_mutations() -> dict[str, Callable[[Path], None]]:
             "      - ${BISHENG_SRC_DIR:-../bisheng/src/backend}/bisheng/citation/domain/services/citation_resolve_service.py:/app/bisheng/citation/domain/services/citation_resolve_service.py:ro\n",
             "",
         ),
+        "CMP-C": lambda root: _replace_in_file(
+            root / "deploy" / "docker-compose.jty.yml",
+            "      jty-extensions:\n        condition: service_started\n",
+            "",
+        ),
         "ENV-A": lambda root: _append_to_file(
             root / "deploy" / "docker-compose.jty.yml",
             "\n# synthetic: ${JTY_SYNTHETIC_UNDEFINED_VARIABLE}\n",
@@ -851,6 +994,10 @@ def _canary_mutations() -> dict[str, Callable[[Path], None]]:
             root / "deploy" / ".env.example",
             "BISHENG_BACKEND_IMAGE=cr.dataelem.com/dataelement/bisheng-backend:v3.0.2",
             "BISHENG_BACKEND_IMAGE=cr.dataelem.com/dataelement/bisheng-backend:v3.1.0",
+        ),
+        "APP-A": lambda root: _append_to_file(
+            root / "deploy" / ".env.example",
+            "# synthetic: 三个子目录各含 dist/。\n",
         ),
         "CI-A": lambda root: _replace_in_file(
             root / ".github" / "workflows" / "ci-security.yml",
