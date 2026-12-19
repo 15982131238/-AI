@@ -142,6 +142,11 @@ class TestSyntheticPositive:
                 failures.append(f"{name}: {problems}")
         assert not failures, "合成正例被误报：\n" + "\n".join(failures)
 
+    def test_app_a_positive_synthetic_repo_has_no_dist_layer(self, tmp_path: Path) -> None:
+        """正例：合成合法仓的部署契约文件零违例 —— 证明 APP-A 不误报。"""
+        repo = _fixture_copy(tmp_path)
+        assert _checker("APP-A")(repo) == [], "APP-A 在合成正例上报了违例"
+
     def test_sections_registry_is_not_empty(self) -> None:
         """分区注册表不得为空（空注册表 = 断言恒真）。"""
         names = [name for name, _ in contract.SECTION_CHECKS]
@@ -149,10 +154,12 @@ class TestSyntheticPositive:
         assert len(set(names)) == len(names), "分区名重复"
 
     def test_expected_sections_all_registered(self) -> None:
-        """契约 K13 的 11 个分区 + 批次 20261210-2100-deploy-smoke 契约 K1 的 CMP-C 必须齐备。"""
+        """契约 K13 的 11 个分区 + 批次 20261210-2100-deploy-smoke 契约 K1 的 CMP-C
+        + 本批（20261210-2100-deploy-smoke · 代码评审 P1-1）新增的 APP-A 必须齐备。"""
         expected = {
             "DEP-A", "IMG-A", "IMG-B", "IMG-C",
             "CMP-A", "CMP-B", "CMP-C", "ENV-A", "ENV-B",
+            "APP-A",
             "CI-A", "CI-B", "FILE",
         }
         actual = {name for name, _ in contract.SECTION_CHECKS}
@@ -348,6 +355,52 @@ class TestSyntheticNegative:
         _write(repo / "deploy" / "synthetic_broken.yaml", "a: [1, 2\nb: {\n")
         assert _checker("FILE")(repo), "FILE 未检出无法解析的 YAML"
 
+    # ---- 代码评审 P1-1：APP-A（产物目录不得残留多余的 dist 层）----
+    def test_app_a_detects_nested_dist_layer_in_env_example(self, tmp_path: Path) -> None:
+        """反例：.env.example 里写回「各含 dist/」的旧布局描述，必须被检出。"""
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / ".env.example"
+        _write(path, _read(path) + "# synthetic: 三个子目录各含 dist/。\n")
+        items = _checker("APP-A")(repo)
+        assert items, "APP-A 未检出 .env.example 中的多余 dist 层（守卫空转）"
+        assert any(".env.example" in item for item in items), items
+
+    def test_app_a_detects_nested_dist_layer_in_compose_comment(self, tmp_path: Path) -> None:
+        """反例：编排注释里写回 ``deploy/apps-dist/<应用名>/dist/``，必须被检出。"""
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        _write(
+            path,
+            _read(path) + "# synthetic: 构建后输出到 deploy/apps-dist/smart-query/dist/\n",
+        )
+        items = _checker("APP-A")(repo)
+        assert items, "APP-A 未检出编排注释中的多余 dist 层（守卫空转）"
+        assert any("docker-compose.jty.yml" in item for item in items), items
+
+    def test_app_a_detects_nginx_alias_with_dist_layer(self, tmp_path: Path) -> None:
+        """反例：网关别名写成 ``jty-apps/<app>/dist/``，必须被检出。"""
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "nginx" / "jty-ai.conf"
+        _write(
+            path,
+            _read(path) + "    location /apps/smart-query/ {\n"
+            "        alias /usr/share/nginx/jty-apps/smart-query/dist/;\n    }\n",
+        )
+        items = _checker("APP-A")(repo)
+        assert items, "APP-A 未检出 Nginx 别名中的多余 dist 层（守卫空转）"
+        assert any("jty-ai.conf" in item for item in items), items
+
+    def test_app_a_allows_direct_layout_mentions(self, tmp_path: Path) -> None:
+        """正例（OFF 一侧）：目录名本身含 dist 的 ``apps-dist/`` 与直出写法都不该被误报。"""
+        repo = _fixture_copy(tmp_path)
+        path = repo / "deploy" / "docker-compose.jty.yml"
+        _write(
+            path,
+            _read(path)
+            + "# synthetic: 构建后输出到 deploy/apps-dist/smart-query（直出，无 dist 层）\n",
+        )
+        assert _checker("APP-A")(repo) == [], "APP-A 误报了直出布局的合法写法"
+
     def test_excluded_dir_names_contains_upstream_base_dir(self) -> None:
         """裁决 J4：基座目录名必须在遍历排除集合中。"""
         assert "bisheng" in contract.EXCLUDED_DIR_NAMES
@@ -454,3 +507,9 @@ class TestRealRepository:
             if problems:
                 failures.append(f"{name}: {problems}")
         assert not failures, "真实仓存在契约违例：\n" + "\n".join(failures)
+
+    def test_app_a_real_repository_has_no_dist_layer(self) -> None:
+        """代码评审 P1-1：真实仓的部署契约文件不得残留 ``.../dist/`` 旧布局。"""
+        assert _checker("APP-A")(contract.REPO_ROOT) == [], (
+            "真实仓的部署契约文件仍有多余的 dist 层（直出布局下会导致三个应用 404）"
+        )

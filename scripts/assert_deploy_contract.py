@@ -18,6 +18,8 @@
     CMP-C  统一入口网关 jty-gateway 满足 K1（只读挂载 / 端口 / 依赖两个上游 / 不 build）
     ENV-A  compose 引用到的变量都在 .env.example 有定义；未被引用的键仅允许显式保留清单
     ENV-B  敏感名变量的值必须是占位或空；基座镜像锁定 :v3.0.2；全文件无 beta / v3.1
+    APP-A  部署契约文件里的产物目录**不得出现多余的 dist 层**（三个自研前端为直出布局：
+           deploy/apps-dist/<应用名>/ 下直接是 index.html、favicon.svg 与 assets/）
     CI-A   ci-security.yml 要点（单一真源安装行 + bandit + pytest）
     CI-B   ci-image.yml 要点（构建 + Fail-Closed 负向 + 冒烟）与触发器
     FILE   全仓 .yml/.yaml 可 safe_load；.gitleaks.toml 可解析；无 >2048KB 文件；
@@ -150,6 +152,30 @@ RANGE_TOKENS: tuple[str, ...] = (">=", "~=", "<=", ">", "<", "!=")
 #: 若该目录下出现被 git 跟踪（进入索引，含 git add -N）的路径，等于豁免被用于
 #: 掩盖已跟踪内容，必须判违例（批次 20261207-2103-launch-blockers 裁决 J9/J11）。
 TRACKED_PRODUCT_DIR = "_branch_products/"
+
+#: APP-A 扫描的部署契约文件（相对仓库根）。
+#: 这四个文件是部署机操作员真正会照着准备产物的地方；网关别名的唯一真源
+#: （deploy/nginx/jty-ai.conf）与操作手册（deploy/README.md）一并纳入，
+#: 避免"改了手册、忘了编排"这类单边漂移再次无门禁漏过。
+APPS_DIST_CONTRACT_FILES: tuple[str, ...] = (
+    "deploy/docker-compose.jty.yml",
+    "deploy/.env.example",
+    "deploy/README.md",
+    "deploy/nginx/jty-ai.conf",
+)
+
+#: APP-A 的漂移形态正则：**独立成词**的 ``dist/`` 目录层。
+#:
+#: 意图：三个自研前端的构建产物为**直出布局** —— ``deploy/apps-dist/<应用名>/`` 下
+#: 直接是 ``index.html``、``favicon.svg`` 与 ``assets/``，**没有 dist 这一层**；
+#: 网关别名 ``alias /usr/share/nginx/jty-apps/<app>/;``（deploy/nginx/jty-ai.conf，
+#: NG-21）与之一致。若契约文件里仍写着 ``.../dist/``，操作员照抄准备产物，
+#: 网关别名将取不到 index.html，三个自研应用会全部 404。
+#:
+#: 正则 ``(?<![\w\-])dist/``：左侧不得紧邻词字符或连字符 —— 于是目录名本身含 dist 的
+#: ``apps-dist/`` **不命中**（它不是"多出来的一层"），而 ``<应用名>/dist/``、
+#: ``各含 dist/``、``jty-apps/smart-query/dist/`` 等真正的多余层一律命中。
+APPS_DIST_LAYER_RE = re.compile(r"(?<![\w\-])dist/")
 
 
 # ---------------------------------------------------------------------------
@@ -725,6 +751,38 @@ def check_env_b(root: Path) -> list[str]:
     return problems
 
 
+def check_app_a(root: Path) -> list[str]:
+    """APP-A：部署契约文件里的产物目录不得出现多余的 dist 层（直出布局）。
+
+    见 ``APPS_DIST_LAYER_RE`` 的意图说明：三个自研前端的构建产物是直出布局
+    （``deploy/apps-dist/<应用名>/`` 下直接是 index.html、favicon.svg 与 assets/），
+    与网关别名 ``alias /usr/share/nginx/jty-apps/<app>/;`` 一致；契约文件里若残留
+    ``.../dist/`` 形态，操作员照抄就会导致三个应用全部 404。
+    """
+    problems: list[str] = []
+    scanned = 0
+    for rel in APPS_DIST_CONTRACT_FILES:
+        path = root / rel
+        if not path.is_file():
+            # 文件不存在（合成夹具可能不含 README）→ 跳过，不作违例，
+            # 但只要一个都没扫到就说明守卫可能空转，故在末尾统一兜底。
+            continue
+        scanned += 1
+        for lineno, line in enumerate(_read_text(path).splitlines(), 1):
+            if APPS_DIST_LAYER_RE.search(line):
+                problems.append(
+                    f"产物目录出现多余的 dist 层（三个自研前端为直出布局，无 dist 层）: "
+                    f"{rel}:{lineno}: {line.strip()}"
+                )
+    if scanned == 0:
+        problems.append(
+            "未找到任何部署契约文件（"
+            + "、".join(APPS_DIST_CONTRACT_FILES)
+            + "），APP-A 守卫无法生效"
+        )
+    return problems
+
+
 def check_ci_a(root: Path) -> list[str]:
     """CI-A：ci-security.yml 要点（单一真源安装行 + bandit + pytest）。"""
     problems: list[str] = []
@@ -857,6 +915,7 @@ SECTION_CHECKS: tuple[tuple[str, Callable[[Path], list[str]]], ...] = (
     ("CMP-C", check_cmp_c),
     ("ENV-A", check_env_a),
     ("ENV-B", check_env_b),
+    ("APP-A", check_app_a),
     ("CI-A", check_ci_a),
     ("CI-B", check_ci_b),
     ("FILE", check_file),
@@ -935,6 +994,10 @@ def _canary_mutations() -> dict[str, Callable[[Path], None]]:
             root / "deploy" / ".env.example",
             "BISHENG_BACKEND_IMAGE=cr.dataelem.com/dataelement/bisheng-backend:v3.0.2",
             "BISHENG_BACKEND_IMAGE=cr.dataelem.com/dataelement/bisheng-backend:v3.1.0",
+        ),
+        "APP-A": lambda root: _append_to_file(
+            root / "deploy" / ".env.example",
+            "# synthetic: 三个子目录各含 dist/。\n",
         ),
         "CI-A": lambda root: _replace_in_file(
             root / ".github" / "workflows" / "ci-security.yml",
