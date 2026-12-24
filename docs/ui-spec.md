@@ -147,8 +147,8 @@ shadcn/主题引擎 HSL 覆写（client 端 jty-theme.css 同步写入）：
 4. 浏览器控制台 **0 Error**。
 5. 全站颜色仅出现第 1 节色板，无渐变/霓虹/杂色。
 6. 双前端零混用：client 无 Zustand、platform 无 Recoil；apps/* 统一 Tailwind + ECharts + 共享 jty-tokens.css。
-7. 换肤后 LOGO/favicon/标题为「四川省交通勘察设计研究院 · 智汇交通 AI 平台」。
-8. **用户可见面零技术术语**（Phase 1D 增补）：界面文案不得出现数据库视图名（如 `v_jty_xxx`）、原始字段名（如 `event_time`、`target_id`）、接口路径、程序术语（窗口、结果集、截断、truncated、接口）及原始 JSON；列名、状态、操作类型一律使用通俗中文。数据来源等技术信息收进「关于」类悬浮提示，不得以脚注形式常驻界面。
+7. 换肤后 LOGO/favicon/标题为「四川省交通勘察设计研究院 · 智汇交通 AI 平台」；apps/ 三专页（smart-query-ui / ops-dashboard-ui / member-admin-ui）标题为「四川省交通勘察设计研究院 · 智汇交通 AI 平台 · <页面名>」（P2-5 裁决成文 2026-12-25，断言脚本 I 分区双条件守护）。
+8. **用户可见面零技术术语**（Phase 1D 增补）：界面文案不得出现数据库视图名（如 `v_jty_xxx`）、原始字段名（如 `event_time`、`target_id`）、接口路径、程序术语（窗口、结果集、截断、truncated、接口）及原始 JSON；列名、状态、操作类型一律使用通俗中文。数据来源等技术信息收进「关于」类悬浮提示，不得以脚注形式常驻界面。输入示例豁免（R-1 裁决成文 2026-12-25）：输入控件的示例占位文案（placeholder）不视为技术术语外露，每页以一处为限，且须在对应 UI 断言脚本中逐字登记；现登记面：smart-query-ui QueryPanel.tsx 的 STATEMENT_PLACEHOLDER_EXAMPLE 一处。
 9. **字号下限**（Phase 1D 增补）：正文与表格不小于 14px；辅助说明不小于 13px；区块标题与顶栏标题不小于 16px。
 10. **成员管理页**（Phase 1D 增补）：对照第 4 节 C 逐条核验；看板与成员管理均须通过第 8 条。
 
