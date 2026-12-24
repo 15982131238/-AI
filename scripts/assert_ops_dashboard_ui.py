@@ -750,10 +750,15 @@ def collect_failures(root: Path, *, git_checks: bool = True) -> list[str]:
             "OPS-L12-HTML-LANG",
             'index.html 必须 lang="zh-CN"',
         )
+        # P2-5（ui-spec §7）：标题双条件 = 平台全称 AND 页面名，且限定在 <title> 标签内
+        # （由全文子串升级为 title 标签限定检查，更严，方向安全侧）
+        title_match = re.search(r"<title>([^<]*)</title>", html_text)
+        title_text = title_match.group(1) if title_match else ""
         fails.check(
-            "运营审计看板" in html_text,
+            "四川省交通勘察设计研究院 · 智汇交通 AI 平台" in title_text
+            and "运营审计看板" in title_text,
             "OPS-L12-HTML-TITLE",
-            "index.html 标题必须含「运营审计看板」（中文界面）",
+            "index.html 标题必须为「四川省交通勘察设计研究院 · 智汇交通 AI 平台 · 运营审计看板」格式（含平台全称与页面名）",
         )
         # F5：页头必须引用 favicon.svg（与另两个应用同口径）
         fails.check(
@@ -1108,6 +1113,20 @@ CANARY_EXPECTED_FINGERPRINTS: tuple[str, ...] = (
     "OPS-P17",  # 提示页正文链接可见 + 页头与登录态顶栏同源
 )
 
+#: P2-5 标题双条件探针样本（仅写入临时 canary 骨架的 index.html，绝不触碰真实文件）。
+#: 既有负向样例（上方骨架 index.html 的 "ops dashboard"）保持不变、必须仍被检出；
+#: 下方负向样例覆盖「含页面名但缺平台全称」这一新违规形态（旧全文子串口径会漏报）。
+CANARY_TITLE_NEGATIVE_HTML: str = (
+    "<!doctype html>\n<html lang=\"zh-CN\">\n<head><title>平台 · 运营审计看板</title></head>\n"
+    "<body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.tsx\"></script></body>\n</html>\n"
+)
+#: 正向对照 = P2-5 新格式全称标题 → OPS-L12-HTML-TITLE 必须放行（不误报）。
+CANARY_TITLE_POSITIVE_HTML: str = (
+    "<!doctype html>\n<html lang=\"zh-CN\">\n"
+    "<head><title>四川省交通勘察设计研究院 · 智汇交通 AI 平台 · 运营审计看板</title></head>\n"
+    "<body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.tsx\"></script></body>\n</html>\n"
+)
+
 
 def build_canary_root(base_dir: Path) -> Path:
     """在 base_dir 下构建 canary 违规骨架（合成样本，绝不触碰真实文件）。"""
@@ -1130,15 +1149,42 @@ def run_canary() -> int:
         canary_root = build_canary_root(Path(tmp))
         failures = collect_failures(canary_root, git_checks=False)
         fingerprints = {item.split("]", 1)[0].lstrip("[") for item in failures}
+
+        # ---- P2-5 标题双条件双向探针：覆写临时骨架 index.html 后复跑同一套断言 ----
+        # 负向（含页面名「运营审计看板」缺平台全称）必须检出 OPS-L12-HTML-TITLE（不漏报）；
+        # 正向（新格式全称标题）必须放行（不误报）。任一 MISS = 断言空转，按脚本缺陷处理。
+        index_probe = canary_root / "apps" / "ops-dashboard-ui" / "index.html"
+        title_code = "OPS-L12-HTML-TITLE"
+        probe_ok = True
+        index_probe.write_text(CANARY_TITLE_NEGATIVE_HTML, encoding="utf-8")
+        neg_fps = {
+            item.split("]", 1)[0].lstrip("[")
+            for item in collect_failures(canary_root, git_checks=False)
+        }
+        neg_hit = title_code in neg_fps
+        print(f"  [{'HIT' if neg_hit else 'MISS'}] {title_code}（P2-5 负向：含页面名缺平台全称 → 必须检出）")
+        probe_ok = probe_ok and neg_hit
+        index_probe.write_text(CANARY_TITLE_POSITIVE_HTML, encoding="utf-8")
+        pos_fps = {
+            item.split("]", 1)[0].lstrip("[")
+            for item in collect_failures(canary_root, git_checks=False)
+        }
+        pos_pass = title_code not in pos_fps
+        print(f"  [{'HIT' if pos_pass else 'MISS'}] {title_code}（P2-5 正向：新格式全称标题 → 必须放行）")
+        probe_ok = probe_ok and pos_pass
+
         covered = [prefix for prefix in CANARY_EXPECTED_FINGERPRINTS
                    if any(fp.startswith(prefix) for fp in fingerprints)]
         print(f"\n--- canary 检出失败 {len(failures)} 项，覆盖分区 {len(covered)}/{len(CANARY_EXPECTED_FINGERPRINTS)} ---")
         for prefix in CANARY_EXPECTED_FINGERPRINTS:
             hit = any(fp.startswith(prefix) for fp in fingerprints)
             print(f"  [{'HIT' if hit else 'MISS'}] {prefix}")
-        if failures:
+        if failures and probe_ok:
             print("\nRESULT: CANARY DETECTED（违规样本被断言正确检出 → 本模式按 A2 语义退出非 0）")
             return 1
+        if not probe_ok:
+            print("\nRESULT: CANARY-INEFFECTIVE（P2-5 标题双向探针漏报/误报 = 断言空转，属脚本缺陷）")
+            return 0
         print("\nRESULT: CANARY-INEFFECTIVE（违规样本未被检出 = 断言空转，属脚本缺陷）")
         return 0
 
