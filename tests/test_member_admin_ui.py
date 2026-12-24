@@ -283,16 +283,39 @@ def test_vite_base_positive_and_negative() -> None:
     assert MODULE.VITE_BASE_RE.search("base: '/wrong/',") is None
 
 
+#: P2-5 标题双条件判定（与 scripts/assert_member_admin_ui.py I 分区同口径）：
+#: 取第一个 <title> 标签内文本，须同时含平台全称与页面名「成员管理」。
+_PLATFORM_TITLE_FULL_NAME = "四川省交通勘察设计研究院 · 智汇交通 AI 平台"
+
+
+def _index_title_dual_ok(html: str) -> bool:
+    match = MODULE.re.search(r"<title>([^<]*)</title>", html)
+    title_text = match.group(1) if match else ""
+    return _PLATFORM_TITLE_FULL_NAME in title_text and "成员管理" in title_text
+
+
 def test_index_html_checks_positive_and_negative(tmp_path: Path) -> None:
+    # P2-5 正向：新格式全称标题（平台全称 AND 成员管理）→ 必须 pass
     good = tmp_path / "good.html"
     good.write_text(
-        '<!doctype html>\n<html lang="zh-CN">\n<head><title>平台 · 成员管理</title></head>\n</html>\n',
+        "<!doctype html>\n<html lang=\"zh-CN\">\n<head><title>四川省交通勘察设计研究院 · 智汇交通 AI 平台 · 成员管理</title></head>\n</html>\n",
         encoding="utf-8",
     )
     text = MODULE.read_text(good)
     assert 'lang="zh-CN"' in text
-    assert MODULE.re.search(r"<title>[^<]*成员管理[^<]*</title>", text) is not None
+    assert _index_title_dual_ok(text)
 
+    # P2-5 负向：含页面名「成员管理」但缺平台全称 → 双条件下必须 fail（不漏报）
+    partial = tmp_path / "partial.html"
+    partial.write_text(
+        '<!doctype html>\n<html lang="zh-CN">\n<head><title>平台 · 成员管理</title></head>\n</html>\n',
+        encoding="utf-8",
+    )
+    partial_text = MODULE.read_text(partial)
+    assert 'lang="zh-CN"' in partial_text
+    assert not _index_title_dual_ok(partial_text)
+
+    # 既有负向样例保留：标题无关英文 → 双条件下仍必须 fail
     bad = tmp_path / "bad.html"
     bad.write_text(
         '<!doctype html>\n<html lang="en">\n<head><title>admin</title></head>\n</html>\n',
@@ -300,7 +323,7 @@ def test_index_html_checks_positive_and_negative(tmp_path: Path) -> None:
     )
     bad_text = MODULE.read_text(bad)
     assert 'lang="zh-CN"' not in bad_text
-    assert MODULE.re.search(r"<title>[^<]*成员管理[^<]*</title>", bad_text) is None
+    assert not _index_title_dual_ok(bad_text)
 
 
 def test_banned_artifacts_fs_positive_and_negative(tmp_path: Path) -> None:
