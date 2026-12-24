@@ -52,8 +52,9 @@ description: 交勘院智汇交通AI平台多智能体闭环总控技能。仅�
 - **开工自检（强制，建批后派单前执行）**：
 
   ```bash
-  python .zcode/hooks/audit_logger.py --event SessionStart
-  # 随后核对 .workflow/runs/<批次号>/00_hooks_audit.jsonl 行数已增加（≥1）
+  PYTHONUTF8=1 python .zcode/hooks/audit_logger.py --event SessionStart; echo "HOOK_EXIT=$?" >> .workflow/runs/<批次号>/00_precheck_raw.log
+  # 随后核对 .workflow/runs/<批次号>/00_hooks_audit.jsonl 行数已增加（≥1）且 00_precheck_raw.log 含 HOOK_EXIT=0 直测行
+  # （microitems 批次终审沉淀：自检退出码必须落盘直测行，禁止仅终端呈现——00_precheck_raw.log 0 字节即自检证据缺失）
   ```
 
   缺位即按 `[环境问题]` 处置（查 hooks 开关 + CURRENT_BATCH + 脚本路径），并在本批 `00_plan.md` 记录「账本可信度口径」。
@@ -73,6 +74,7 @@ description: 交勘院智汇交通AI平台多智能体闭环总控技能。仅�
 - `00_plan.md` 必须包含：问题调查记录、拆解理由、每分支范围与边界、接口契约表、验收命令表、风险与假设。
 - **白名单必须与验收命令交叉核对**：§2 分支白名单必须覆盖 §4 该分支**全部验收命令的必需产物**（含验收脚本本身）。
   凡「验收命令要跑、但产物不在白名单内」的，**必须在 §2 显式补登记**，否则执行员将被迫在白名单外建文件（Phase 1B 实例：`scripts/assert_kb_drawer_ui.py`，评审 P2-3 / 对齐 W2）。
+- **里程碑行（§9 J 条目）一次性成文落盘**：J 行写入 00_plan.md 必须单次完成（Write 临时文件 → `cat >>` 追加 → 删临时文件三步不得跨多轮拖延）；草稿一律放 `.workflow/runs/<批次>/05_final/_draft_*.md` 并在终审派出前清理，**禁止 `_workflow_tmp_*.md` 类临时文件散落批次根**（microitems 终审沉淀：终审首读时 §9 止于 J65 而 J66 草稿游离批次目录，版本管理被误判为两步写入）。
 
 ## 3.5 真源修改提交纪律（批次中途不得留 WIP）
 

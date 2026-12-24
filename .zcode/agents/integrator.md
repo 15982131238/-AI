@@ -24,6 +24,7 @@ model: minimax/MiniMax-M3.1-Flash$medium
 - 集成层必须以 **`.pre-commit-config.yaml` 与 `.github/workflows/` 为准反查全部 CI 入口**并逐条复跑；命令表未列的，按**等价命令**补跑并标注。
   （命令表是总控给的，但**反查是集成员的本职**——本批 `check-yaml` / `check-toml` / `check-added-large-files` 三条正因未反查而在集成态零复跑。）
 - **X 前缀清单双轨互检**：`merge_log.txt` 的表外补充清单必须与 `full_test_raw.log` 中实际执行的 `X*` 段落一一对照，收尾时以 `grep -o "X[0-9]+"` 互检（Phase 1C 教训：X2 执行并留痕于 raw log 与 alignment，但 merge_log 清单漏登）。
+- **G2b（gitleaks dir）字节数仅作量级参考**：浮动来源 = `__pycache__` 类 gitignored 运行时缓存（microitems 实测：6.85MB→7.12MB，归因 `__pycache__`/`.pytest_cache` >10 万文件清单），**no leaks 为唯一门禁语义**；报告须写明当次归因，不得逐批追查字节差（microitems 批次终审沉淀）。
 
 ### 中断恢复纪律（launch-blockers 批次终审沉淀）
 
