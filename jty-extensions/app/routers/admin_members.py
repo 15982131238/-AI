@@ -177,6 +177,7 @@ _MSG_DEPT_REQUIRED = "请选择部门"
 _MSG_DEPT_BAD = "部门信息格式不正确，请刷新页面后重新选择"
 _MSG_STATUS_REQUIRED = "状态取值不正确"
 _MSG_IMPORT_FILE_MISSING = "请选择要上传的导入文件"
+_MSG_IMPORT_FILE_BAD_FORM = "上传文件格式无法识别，请重新选择文件后上传"
 _MSG_CONFIRM_TOKEN_REQUIRED = "缺少预检凭证，请重新上传文件预检"
 
 _MSG_USERNAME_EXISTS = "用户名已存在，请更换后重试"
@@ -290,7 +291,12 @@ async def _multipart_form(request: Request) -> FormData:
     content_type = request.headers.get("content-type", "")
     if content_type.split(";")[0].strip().lower() != "multipart/form-data":
         raise _unprocessable(_MSG_IMPORT_FILE_MISSING)
-    return await request.form()
+    try:
+        return await request.form()
+    except Exception:
+        # content-type 正确但报文体不是合法 multipart（解析失败等）：收敛为 422
+        # 固定中文，不回显报文原文、不回显框架英文异常（与 _json_object_body 同族）。
+        raise _unprocessable(_MSG_IMPORT_FILE_BAD_FORM) from None
 
 
 #: multipart 表单的统一声明（上传字段在端点内自行取用并校验）
