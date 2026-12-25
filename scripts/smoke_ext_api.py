@@ -80,7 +80,7 @@ ENV_NAME_SMOKE_JWT_SECRET = "JTY_SMOKE_JWT_SECRET"
 REQUIRED_SECRET_LENGTH = 64
 #: 令牌算法（与 core/auth.py 缺省一致）
 JWT_ALG = "HS256"
-#: 与基座同域的登录态 Cookie 名（core/auth.py:50）
+#: 与基座同域的登录态 Cookie 名（core/auth.py 的 ``ACCESS_TOKEN_COOKIE`` 常量）
 ACCESS_TOKEN_COOKIE = "access_token_cookie"
 
 #: 每次请求超时秒数（经验阈值；调参入口即 ``--timeout`` 参数与本常量，回退路径为改回 5.0）
@@ -147,13 +147,16 @@ QUERY_PROTECTED: tuple[tuple[str, str], ...] = (
 #: 鉴权探测时随请求带上的**形态合法**的请求体（键 = ``"方法 路径"``）。
 #:
 #: 成员写端点**必须带**：它们把鉴权依赖（``AdminIdentity``）与请求体依赖
-#: （``JSONObjectBody`` / ``MultipartForm``）**并列**声明（``admin_members.py:713-715``、
-#: ``:820-826``），不带请求体时请求体依赖先抛 422，得到的就不是鉴权结论。带上合法
+#: （``JSONObjectBody`` / ``MultipartForm``）**并列**声明（符号名定位：
+#: ``admin_members.py`` 的 ``_json_object_body``/``JSONObjectBody`` 与
+#: ``_multipart_form``/``MultipartForm``，即各写端点签名中的请求体依赖用点），
+#: 不带请求体时请求体依赖先抛 422，得到的就不是鉴权结论。带上合法
 #: 请求体后，请求体依赖通过（服务端把请求体读走），响应才由鉴权决定。这一口径与既有
 #: 单测 ``tests/test_admin_members_api.py`` 的 401/403 用例一致。
 #:
 #: 问数路由两端点（``validate`` / ``ask``）**刻意不带**：该路由的鉴权依赖先于请求体解析
-#: （``smart_query.py:207-233``），未登录 / 无权限时服务端在读请求体**之前**就应答并关闭
+#: （符号名定位：``smart_query.py`` 的 ``validate_sql`` / ``ask`` 端点函数），
+#: 未登录 / 无权限时服务端在读请求体**之前**就应答并关闭
 #: 连接。此时若客户端仍发送请求体，会与服务端关闭连接发生时序竞争，Windows 上表现为
 #: ``ConnectionAbortedError``（实测 200 次中 28~34 次；不带请求体则 200 次全部正常，
 #: 见 ``_branch_products/gate/G1_early_response_evidence.log``）。

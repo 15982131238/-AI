@@ -294,3 +294,95 @@ def _run_json(tmp_path: Path, target: Path) -> dict:
     assert proc.returncode in (0, 1), f"非预期退出码 {proc.returncode}: {proc.stderr}"
     assert report_path.is_file(), "JSON 报告未落盘"
     return json.loads(report_path.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------------------
+# C2 AST 级判定的合成夹具双向用例（批次 20261225-1841-regtail）
+# （夹具全部内联合成源码、SYNTHETIC 可辨识、零真实上游代码）
+# ---------------------------------------------------------------------------
+def _write_minimal_service(src_root: Path, service_source: str) -> Path:
+    """在临时根下落一棵最小合成服务树（仅含 C2 目标文件，相对路径与核验脚本一致）。
+
+    :return: **树根**（即 ``check_service_ownership`` 的 ``source_dir`` 口径；
+        首跑曾误返回目标文件路径导致拼接出双重路径，已按责任面修复）。
+    """
+    rel_dir = src_root / "knowledge" / "domain" / "services"
+    rel_dir.mkdir(parents=True, exist_ok=True)
+    (rel_dir / "knowledge_service.py").write_text(service_source, encoding="utf-8")
+    return src_root
+
+
+#: 夹具 (i)：补丁态形态（与 bisheng-patches CVE-111363 真身补丁同构的调用形态）——
+#: 函数体含**真实 ast.Call**（require_business_action(action="download")，嵌套于
+#: run_async_safe 参数位，ast.walk 可达）→ 必须 PASS。
+SYNTHETIC_PATCHED_SERVICE_SOURCE = '''\
+# SYNTHETIC knowledge service (not real upstream code): patched form.
+class KnowledgeService:
+
+    @classmethod
+    def get_file_bbox(cls, request, login_user, file_id):
+        if login_user is None:
+            raise UnAuthorizedError(msg="SYNTHETIC: requires authenticated user")
+        run_async_safe(
+            require_business_action(
+                login_user,
+                resource_type="knowledge_file",
+                resource_id=file_id,
+                action="download",
+            ),
+            timeout=60,
+        )
+        record = KnowledgeFileDao.select_list([file_id])[0]
+        if not record.bbox_object_name:
+            return None
+        return {"page": 1, "bbox": [0, 0, 10, 10]}
+'''
+
+#: 夹具 (ii)：V3-2 变异语义 —— 函数体**仅注释**含全部认可形态字样、无任何调用 /
+#: 比较节点。旧文本级窗口正则会把注释字样误当证据而 PASS（launch-blockers 实证
+#: 缺陷），AST 级判定必须 FAIL（注释在 ast.parse 阶段即被丢弃）。
+SYNTHETIC_COMMENT_ONLY_SERVICE_SOURCE = '''\
+# SYNTHETIC knowledge service (not real upstream code): comment-only form.
+class KnowledgeService:
+
+    @classmethod
+    def get_file_bbox(cls, request, login_user, file_id):
+        # SYNTHETIC ownership guard: require_business_action(action="download") /
+        # get_file_share_with_auth / ensure_knowledge_read_sync / can_edit /
+        # permission_service.check_access / _load_file_permission / check_user_auth /
+        # check_user_is_admin / login_user.user_id == file_id （以上全部仅为注释字样）
+        record = file_id.related_record
+        if not record.bbox_object_name:
+            return None
+        return {"page": 1, "bbox": [0, 0, 10, 10]}
+'''
+
+
+def test_c2_real_call_node_passes(tmp_path: Path) -> None:
+    """C2 夹具 (i)：函数体含真实 ast.Call（require_business_action 形态）→ PASS。
+
+    证据必须落在真实调用行（含 require_business_action 的代码行），不得来自注释。
+    """
+    module = load_script_module()
+    target = _write_minimal_service(tmp_path / "src", SYNTHETIC_PATCHED_SERVICE_SOURCE)
+    result = module.check_service_ownership(target)
+    assert result.passed, f"真实调用节点应判 PASS: {result.missing_patterns}"
+    assert result.evidence, "PASS 必须带 文件:行号 证据"
+    assert any("require_business_action" in ev.code for ev in result.evidence), (
+        f"证据必须落在真实调用行: {[ev.code for ev in result.evidence]}"
+    )
+
+
+def test_c2_comment_only_evidence_fails(tmp_path: Path) -> None:
+    """C2 夹具 (ii)：函数体仅注释含认可形态字样、无任何调用节点 → FAIL（V3-2 变异语义）。
+
+    旧文本级实现对该夹具会 PASS（注释字样被窗口正则误当证据）——本用例把
+    「AST 级判定不再采信注释」固化为回归守卫；变异对照红绿痕迹另见
+    _branch_products/logs/（B6 命令）。
+    """
+    module = load_script_module()
+    target = _write_minimal_service(tmp_path / "src", SYNTHETIC_COMMENT_ONLY_SERVICE_SOURCE)
+    result = module.check_service_ownership(target)
+    assert not result.passed, f"仅注释证据必须判 FAIL: {[ev.code for ev in result.evidence]}"
+    assert not result.evidence, "注释不得产生任何证据"
+    assert any("无法静态证明" in item for item in result.missing_patterns), result.missing_patterns
