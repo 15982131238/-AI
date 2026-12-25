@@ -75,6 +75,8 @@ description: 交勘院智汇交通AI平台多智能体闭环总控技能。仅�
 - **白名单必须与验收命令交叉核对**：§2 分支白名单必须覆盖 §4 该分支**全部验收命令的必需产物**（含验收脚本本身）。
   凡「验收命令要跑、但产物不在白名单内」的，**必须在 §2 显式补登记**，否则执行员将被迫在白名单外建文件（Phase 1B 实例：`scripts/assert_kb_drawer_ui.py`，评审 P2-3 / 对齐 W2）。
 - **里程碑行（§9 J 条目）一次性成文落盘**：J 行写入 00_plan.md 必须单次完成（Write 临时文件 → `cat >>` 追加 → 删临时文件三步不得跨多轮拖延）；草稿一律放 `.workflow/runs/<批次>/05_final/_draft_*.md` 并在终审派出前清理，**禁止 `_workflow_tmp_*.md` 类临时文件散落批次根**（microitems 终审沉淀：终审首读时 §9 止于 J65 而 J66 草稿游离批次目录，版本管理被误判为两步写入）。
+- **里程碑引用值现测纪律**（regtail 批次终审沉淀）：J 行中引用的任何文件尺寸/计数/行号必须为**记录时点** `wc -c`/`grep -c` 等现测输出，禁止转抄成员回报中的历史数值（regtail 先例：J-RT5「三件套 9.4K」与实存 15,332B 不符，被终审抓出）。
+- **00_plan 头部会话标识从账本回读**：`sess_*` 一律以 `00_hooks_audit.jsonl` 首行 session 字段为准填写，禁止凭记忆或上一批次会话号推定（regtail 先例：头部写 sess_df67cc8d 而账本实记 sess_f8c31f93，被终审抓出）——机器账本是 session 归属的唯一权威。
 
 ## 3.5 真源修改提交纪律（批次中途不得留 WIP）
 
@@ -103,7 +105,7 @@ git worktree add .workflow/worktrees/branch-<批次短名>-<分支名> -b branch
 5. 跨分支接口契约（本分支需实现/依赖的签名、路由、表字段）；
 6. 验收命令清单（真实命令 + 期望退出码 0）；
 7. 红线摘录（CLAUDE.md 第 2 节中与本任务相关条目原文）；
-8. 日记要求：每次尝试在 Worktree 的 `_branch_products/` 下产出 `attempt-<N>_diary.md`、`attempt-<N>_assumptions.md`、`attempt-<N>_diff.patch`（`git diff > ...`）。
+8. 日记要求：每次尝试在 Worktree 的 `_branch_products/` 下产出 `attempt-<N>_diary.md`、`attempt-<N>_assumptions.md`、`attempt-<N>_diff.patch`（`git diff > ...`）。**自曝-更正-原件保留三件套为合规范式**，验收与终审将主动核对其在场性（regtail 批次终审沉淀）。
 
 ### 派单模板附加硬约束（Phase 0 / Phase 1A 复盘沉淀）
 
@@ -150,6 +152,7 @@ git worktree add .workflow/worktrees/branch-<批次短名>-<分支名> -b branch
    - **角色定义在会话启动时缓存**：会话中途改角色文件**不生效**（模型、档位、工具名皆然）。修正后须由**新会话**的探针实例实测确认。
    - **降级路径**（探针启动失败且本批必须推进时）：改用内置通用类型（`general-purpose`）代执行，把对应 `.zcode/agents/<角色>.md` 的**正文全文内联**进派单；只读角色（验收/评审/终审）另加强制补偿控制——①派单置顶禁写纪律（禁改被测树、禁 git 写操作）；②开工与收工各算一次被测树指纹（`git status --porcelain`、`git diff`、`git diff --cached` 三者哈希）并写入报告，必须一致；③总控独立复算指纹；④终审抽验。裁决表须登记「物理只读隔离失效，以指纹补偿」。
 ⑭ **裁决登记实读纪律**（launch-blockers 批次终审沉淀，源头案例 J16 fetch-depth 子项失真、评审 P2-4 纠正）：§8 裁决表中一切「现状为 X」类技术事实，落笔前必须以只读命令实读核实并附命令与输出行（与成员假设清单同强度）；无法实读的表述改写为「待核」并指定核实责任面。同理，**恢复/接手中断批次时第一步以 mtime 核对交付物完整性再定重跑范围**，不盲信任何一方（含前任总控）的口头/文字判断（J17→J18 范式）。
+⑮ **自证/变异类命令双侧留痕 + 派单命令逐字拷贝**（regtail 批次终审沉淀）：凡 canary/自证/变异对照类命令，派单命令表该行必须标注「**双侧留痕**」（OFF 态自证 + ON 态检出各落一份日志，缺侧由验收员补证即派单缺陷）；派单 prompt 内全部命令**一律逐字拷贝自 00_plan §4 命令表**，禁止手写改写前缀（gitleaks 一律绝对路径直调 .exe、无 `python` 前缀——regtail J-RT-16 派单缺陷先例：`.exe` 被 `PYTHONUTF8=1 python` 前缀包裹按字面必失败）。
 
 ## 5. 验收（Step 5）→ `task(agent_name="branch-verifier")`
 
@@ -196,6 +199,7 @@ cd .workflow/worktrees/<分支> && git add -A && git diff --cached --name-only &
 - 集成汇总员收集全部分支的接口契约与前提假设，产出 `02_summary/alignment_report.md`（字段/路由/假设冲突对齐）。
 - 在主仓创建 `integrate/<批次号>` 分支，依次 merge 各分支，冲突与解决记录写 `03_integration/merge_log.txt`。
 - 跑全量回归测试，真实输出落 `03_integration/full_test_raw.log`；失败则定位归因、精准打回对应分支（回到 Step 5 规则）。
+- **npm 产物与断言脚本冲突顺序契约**（regtail 批次 J-RT-18 沉淀）：凡涉及 npm 产物的批次，集成层**默认零 npm**（分支树承载 D3/D4 形态依赖）；如必须 npm，跑后**清理产物再跑 Python 断言**——sq 断言脚本可及范围内存在 node_modules/lockfile 会触发 SQM-L12/G07 假红（结构性冲突，先查时序再查代码）。
 
 ## 7.5 总控自审清单（每批收尾前逐条打勾）
 
