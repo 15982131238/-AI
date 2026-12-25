@@ -125,12 +125,22 @@ interface WireValidateResponse {
 /** 门禁拦截原因的技术前缀码形态（与后端 sql_security_gate 约定一致）。 */
 const VIOLATION_CODE_RE = /^E_[A-Z0-9_]+$/;
 
+/** 行首「违规码 + 冒号」前缀形态（仅匹配头部；冒号含全角/半角变体，
+ * 允许冒号前后空白；消息内部再出现冒号不影响本匹配）。 */
+const LEADING_VIOLATION_CODE_RE = /^E_[A-Z0-9_]+\s*[：:]\s*/;
+
 /**
- * 剥离拦截原因的技术前缀码，只保留冒号后的通俗中文原因
- * （纯函数，供单测覆盖；无前缀码形态原样返回）。
+ * 剥离拦截原因的技术前缀码，只保留通俗中文原因（纯函数，供单测覆盖）：
+ * 先按行首「违规码 + 冒号」前缀形态剥离（评审 §7.3：消息内标识符含全角冒号时，
+ * 旧「取首个冒号」逻辑会取错分隔位置导致前缀码漏显，故前缀剥离必须优先）；
+ * 未命中前缀形态时回退既有冒号逻辑（无前缀码形态原样返回）。
  */
 export function stripViolationCode(violation: string): string {
   const trimmed = violation.trim();
+  const prefixMatch = LEADING_VIOLATION_CODE_RE.exec(trimmed);
+  if (prefixMatch !== null) {
+    return trimmed.slice(prefixMatch[0].length).trim();
+  }
   const separatorIndex = trimmed.indexOf('：') >= 0 ? trimmed.indexOf('：') : trimmed.indexOf(':');
   if (separatorIndex <= 0) {
     return trimmed;
