@@ -936,21 +936,27 @@ class SQLSecurityGate:
         violations: list\[str\] \= \[\]  
         try:  
             statements \= \[s for s in sqlglot.parse(raw\_sql, read=self.dialect) if s is not None\]  
-        except (SqlglotError, RecursionError) as exc:  
-            return GateResult(False, None, \[f"SQL 语法解析失败: {exc}"\], \[\])
+        except (SqlglotError, RecursionError):  
+            \# F6：用户可见文案不得含解析器异常原文 / 语法树类名 / 语句回显；违规码与 Fail-Closed 行为不变  
+            return GateResult(False, None, \[f"{CODE\_PARSE}: {MESSAGE\_PARSE}"\], \[\])
 
         if len(statements) \!= 1:  
-            return GateResult(False, None, \[f"仅允许单条查询语句，检测到 {len(statements)} 条"\], \[\])
+            return GateResult(False, None, \[f"{CODE\_MULTI\_STATEMENT}: 仅允许单条查询语句，检测到 {len(statements)} 条"\], \[\])
 
         ast \= statements\[0\]  
-        allowed\_roots \= tuple(c for c in (exp.Select, exp.Union, getattr(exp, "Intersect", None), getattr(exp, "Except", None)) if c)  
-        if not isinstance(ast, allowed\_roots):  
-            return GateResult(False, None, \[f"仅允许只读 SELECT/集合查询，拒绝 {type(ast).\_\_name\_\_}"\], \[\])
+        if not isinstance(ast, \_ALLOWED\_ROOT\_TYPES):  
+            \# F6：不向用户暴露语法树类名（如 Column）  
+            return GateResult(False, None, \[f"{CODE\_NON\_SELECT\_ROOT}: {MESSAGE\_NON\_SELECT\_ROOT}"\], \[\])
 
-        \# 1\. 全树阻断隐藏在 CTE / 子查询中的写操作、锁与 NATURAL JOIN  
+        \# 3b\. 递归查询（WITH RECURSIVE）一律拒绝（J52④ 显式化裁决，Fail-Closed）  
+        for with\_node in ast.find\_all(exp.With):  
+            if with\_node.args.get("recursive"):  
+                return GateResult(False, None, \[f"{CODE\_RECURSIVE\_CTE}: {MESSAGE\_RECURSIVE\_CTE}"\], \[\])
+
+        \# 1\. 全树阻断隐藏在 CTE / 子查询中的写操作、锁与 NATURAL JOIN（F6：不向用户暴露语法树节点类名）  
         for node in ast.walk():  
             if isinstance(node, FORBIDDEN\_NODE\_TYPES):  
-                violations.append(f"检测到禁止的语法节点: {type(node).\_\_name\_\_}")  
+                violations.append(f"{CODE\_WRITE\_NODE}: {MESSAGE\_WRITE\_NODE}")  
             if isinstance(node, exp.Join) and node.args.get("method") and "NATURAL" in str(node.args\["method"\]).upper():  
                 violations.append("禁止使用 NATURAL JOIN")
 

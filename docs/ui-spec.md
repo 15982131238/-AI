@@ -30,7 +30,7 @@ shadcn/主题引擎 HSL 覆写（client 端 jty-theme.css 同步写入）：
 
 1. **严格色板禁杂色**：只允许第 1 节色板；`#D93025` 与 `#1E8E3E` 仅在红框溯源/报错、同步绿点处克制使用；严禁渐变花哨卡片和深色霓虹风。
 2. **BISHENG 双前端架构隔离**：`client/` 用 Recoil + `~/api/*` + `useLocalize()`；`platform/` 用 Zustand + `@/controllers/API/*` + `useTranslation()` + `bs-ui`；**绝对禁止跨目录混用状态管理和请求封装**。
-3. **新增同域应用统一栈**：`apps/smart-query-ui`、`apps/ops-dashboard-ui`、`apps/jty-kb-drawer` 统一 React + TypeScript + Vite + Tailwind CSS + ECharts，共享同一份 `jty-tokens.css`，保证同域跳转视觉一致。
+3. **新增同域应用统一栈**：`apps/smart-query-ui`、`apps/ops-dashboard-ui`、`apps/jty-kb-drawer` 统一 React + TypeScript + Vite + Tailwind CSS + ECharts，共享同一份 `jty-tokens.css`，保证同域跳转视觉一致；ECharts 按需引入，无图表页面不引入（deploy-smoke P2-4 裁决成文 2026-12-25，smart-query-ui 为纯校验页故不引入）。
 4. **UI 必须过硬验收清单**（见第 6 节）才算完成。
 
 ## 3. 页面 1：Web 端主工作台（一期主力，三栏蓝白布局）
