@@ -1302,6 +1302,23 @@ def test_import_preview_rejects_non_multipart_body_with_422_chinese(make_harness
     assert len(h.backend.snapshot()) == 7
 
 
+def test_import_preview_rejects_malformed_multipart_body_with_422_chinese(make_harness) -> None:
+    """content-type 正确但报文体不是合法 multipart → 422 固定中文（修复前为 500）。
+
+    R-D4：修复前 ``await request.form()`` 对畸形报文抛未处理异常 → 500；
+    修复后收敛为固定中文，不回显报文原文、不回显框架英文异常。
+    """
+    h = make_harness()
+    h.as_admin()
+    response = h.client.post(
+        PREFIX + "/members/import-preview",
+        content=b"this-is-not-a-valid-multipart-payload",
+        headers={"content-type": "multipart/form-data; boundary=aaaaaaaaaaaaaaaaaaaaaaaa"},
+    )
+    _assert_chinese_422(response, "上传文件格式无法识别")
+    assert len(h.backend.snapshot()) == 7
+
+
 def test_import_preview_accepts_gb18030_and_bom_files_via_api(make_harness) -> None:
     """GB18030（现场编码的真实非 UTF-8 字节）与带 BOM 的 UTF-8 文件都能预检通过。"""
     h = make_harness()
