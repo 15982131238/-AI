@@ -34,8 +34,10 @@ S4-1 控制台 0 Error、S4-2 无横向滚动条。
 
 选项：
   --timeout N          单请求超时秒数（默认 10）
-  --token-admin JWT    管理员合成登录态；缺省读环境变量 JTY_SMOKE_TOKEN_ADMIN
-  --token-employee JWT 普通员工合成登录态；缺省读环境变量 JTY_SMOKE_TOKEN_EMPLOYEE
+  --token-admin JWT    管理员合成登录态（仅调试用；生产请用环境变量）；缺省读环境变量
+                       JTY_SMOKE_TOKEN_ADMIN
+  --token-employee JWT 普通员工合成登录态（仅调试用；生产请用环境变量）；缺省读环境变量
+                       JTY_SMOKE_TOKEN_EMPLOYEE
   --ext-port N         S1-9 探测的扩展服务端口（默认 8090）
   --insecure           部署机自签证书时跳过 TLS 校验（企业内网证书不需要）
   --json PATH          结果写 JSON 留档（含每项 {name, title, passed, reason} 与总 verdict）
@@ -555,8 +557,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--base-url", required=True, metavar="URL", help="网关入口地址（如 https://<网关地址>）")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, metavar="N", help=f"单请求超时秒数（默认 {DEFAULT_TIMEOUT}）")
-    parser.add_argument("--token-admin", default=None, metavar="JWT", help=f"管理员合成登录态；缺省读环境变量 {ENV_TOKEN_ADMIN}")
-    parser.add_argument("--token-employee", default=None, metavar="JWT", help=f"普通员工合成登录态；缺省读环境变量 {ENV_TOKEN_EMPLOYEE}")
+    parser.add_argument("--token-admin", default=None, metavar="JWT", help=f"管理员合成登录态（仅调试用；生产请用环境变量）；缺省读环境变量 {ENV_TOKEN_ADMIN}")
+    parser.add_argument("--token-employee", default=None, metavar="JWT", help=f"普通员工合成登录态（仅调试用；生产请用环境变量）；缺省读环境变量 {ENV_TOKEN_EMPLOYEE}")
     parser.add_argument("--ext-port", type=int, default=EXT_DEFAULT_PORT, metavar="N", help=f"S1-9 探测的扩展服务端口（默认 {EXT_DEFAULT_PORT}）")
     parser.add_argument("--insecure", action="store_true", help="部署机自签证书时跳过 TLS 校验")
     parser.add_argument("--json", dest="json_path", default=None, metavar="PATH", help="结果写 JSON 留档")
