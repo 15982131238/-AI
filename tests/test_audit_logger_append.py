@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """FA-6 audit_logger 并发追加加固单测（分支 E · E2 验收口径）。
 
-覆盖五块：
+覆盖六块：
 1. 小规模多进程并发追加（4 进程 × 25 行）：行数、逐行可解析、8 契约字段
    齐、(proc, seq) 全覆盖不重复；
 2. 旧格式 JSONL 续写兼容：既有行字节不动，新行在其后正常追加；
@@ -13,12 +13,25 @@
           守卫不是恒真断言、真实错误不被掩盖）；
 5. 单次 os.write 断言：正常追加恰发生一次 os.write 且写入整行字节
    （行内先完全序列化 + 单次系统调用落盘）。
+6. RT-1 hooks 账本覆盖修复（regtail 批 J-RT-1/J-RT-2）：
+   ① session 缺失（含 CLI 直调无 stdin 载荷）→ 合成标识
+      synthetic:{batch}:{sha256(cwd) 前 8 hex}:{紧凑 ts} + degraded:true，
+      事件完整入账不丢弃；
+   ② PostToolUse 空 resp → '{"captured":false}'（未捕获）；带 tool_name
+      而 tool_response 空串 → resp='""'（无输出）不改写；非 PostToolUse
+      空 resp 维持空串；
+   ③ 正常带 session 载荷 → session 原样、无 degraded 第 9 键；
+   ④ 变异守卫（常驻形态）：把合成回落逻辑文本回退为旧行为（session 直落）
+      在临时副本上复跑用例①流程 → 旧行为必与①的断言相悖（可检出为红）；
+      与 A2 命令级真源变异红绿留痕互证。
 
 导入纪律：被测模块经 importlib.util.spec_from_file_location 以唯一私有
 模块名加载，不向 pytest 进程注入 sys.path 平铺顶层名。
 """
 
+import hashlib
 import importlib.util
+import io
 import json
 import multiprocessing
 import os
@@ -34,6 +47,12 @@ AUDIT_LOGGER_PATH = os.path.join(
     WORKTREE_ROOT, ".zcode", "hooks", "audit_logger.py")
 MODULE_NAME = "jty_audit_logger_under_test"  # 唯一私有模块名
 FIELDS = ("ts", "event", "tool", "session", "cwd", "batch", "detail", "resp")
+
+# RT-1 用例沙箱仓库根使用的在办批次号（100% 合成，与真实批次无涉）
+_RT1_BATCH = "test-rt1-sandbox"
+
+# RT-1 用例④的变异锚点：源码合成回落判定行的精确文本（漂移即守卫红）
+_MUTATION_ANCHOR = "degraded = session is None or session_blank"
 
 
 def _load_module():
@@ -228,3 +247,201 @@ def test_single_write_full_line(tmp_path):
 
     assert len(calls) == 1, "应恰一次 os.write，实测 %d 次" % len(calls)
     assert calls[0] == data, "单次 os.write 未写入完整整行"
+
+
+# ---------------------------------------------------------------------------
+# 6. RT-1 hooks 账本覆盖修复（regtail 批 J-RT-1/J-RT-2）
+# ---------------------------------------------------------------------------
+def _make_hook_root(base_path) -> str:
+    """搭建 JTY_AUDIT_ROOT 沙箱仓库根：标记文件 + 在办批次文件。
+
+    audit_logger._find_root 优先采信 JTY_AUDIT_ROOT，但必须通过
+    「自身含 .zcode/hooks/audit_logger.py 标记」校验，故两文件都须真实落盘。
+    """
+    root = os.path.join(str(base_path), "hookroot")
+    os.makedirs(os.path.join(root, ".zcode", "hooks"))
+    os.makedirs(os.path.join(root, ".workflow"))
+    with open(os.path.join(root, ".zcode", "hooks", "audit_logger.py"),
+              "w", encoding="utf-8") as f:
+        f.write("# sandbox marker\n")
+    with open(os.path.join(root, ".workflow", "CURRENT_BATCH"),
+              "w", encoding="utf-8") as f:
+        f.write(_RT1_BATCH)
+    return root
+
+
+def _run_hook(mod, payload, root: str, argv=("--event", "Unknown")) -> list:
+    """受控环境直调被测模块 main()，落盘后读回账本行（JSON 对象列表）。
+
+    环境变量整仓清空（仅保留 JTY_AUDIT_ROOT）：隔离宿主会话可能残留的
+    CLAUDE_SESSION_ID / MINIMAX_SESSION_ID，保证 session 来源可判定。
+    payload=None 表示 CLI 直调形态（无 stdin 载荷）。main 以
+    finally: sys.exit(0) 收尾，SystemExit 属预期。
+    """
+    stdin_text = json.dumps(payload) if payload else ""
+    with mock.patch.dict(os.environ, {"JTY_AUDIT_ROOT": root}, clear=True):
+        with mock.patch.object(sys, "stdin", io.StringIO(stdin_text)):
+            with mock.patch.object(sys, "argv",
+                                   ["audit_logger.py"] + list(argv)):
+                with pytest.raises(SystemExit):
+                    mod.main()
+    ledger = os.path.join(root, ".workflow", "runs", _RT1_BATCH,
+                          "00_hooks_audit.jsonl")
+    with open(ledger, "rb") as f:
+        text = f.read().decode("utf-8")
+    return [json.loads(x) for x in text.splitlines() if x.strip()]
+
+
+def _expected_synthetic(cwd_value: str, ts: str) -> str:
+    """按 J-RT-1 契约推导合成标识期望值（紧凑 ts 从行 ts 字段同源推导）。"""
+    digest8 = hashlib.sha256(cwd_value.encode("utf-8")).hexdigest()[:8]
+    compact_ts = ts.replace("-", "").replace(":", "").replace(".", "")
+    return "synthetic:%s:%s:%s" % (_RT1_BATCH, digest8, compact_ts)
+
+
+# ---- 用例①：session 缺失 → 合成标识 + degraded:true，事件不丢弃 ----
+def test_rt1_missing_session_degrades_to_synthetic(tmp_path):
+    mod = _load_module()
+    root = _make_hook_root(tmp_path)
+    cwd_value = os.path.join(str(tmp_path), "proj")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": cwd_value,
+        "tool_name": "Bash",
+        "tool_input": {"command": "echo hi"},
+        # 无 session_id / sessionId
+    }
+    objs = _run_hook(mod, payload, root)
+    assert len(objs) == 1, "session 缺失事件被静默丢弃（禁止）"
+    obj = objs[0]
+    for field in FIELDS:
+        assert field in obj, "降级行缺契约字段 %s" % field
+    assert obj["event"] == "PreToolUse" and obj["tool"] == "Bash", \
+        "事件内容未完整入账"
+    assert obj["session"] == _expected_synthetic(cwd_value, obj["ts"]), \
+        "合成标识形态/取值与契约不符: %r" % obj["session"]
+    assert obj["degraded"] is True, "降级行缺少 degraded:true 第 9 键"
+
+    # CLI 直调（无 stdin 载荷，仅 --event 参数）同样触发合成
+    objs_cli = _run_hook(mod, None, root, argv=("--event", "PreToolUse"))
+    assert len(objs_cli) == 2, "CLI 直调事件未入账"
+    obj_cli = objs_cli[-1]
+    assert obj_cli["session"].startswith("synthetic:"), \
+        "CLI 直调未触发合成回落: %r" % obj_cli["session"]
+    assert obj_cli["degraded"] is True, "CLI 直调降级行缺 degraded:true"
+
+
+# ---- 用例②：PostToolUse 空 resp → captured:false；其余事件维持空串 ----
+def test_rt1_post_tool_use_empty_resp_captured_false(tmp_path):
+    mod = _load_module()
+    root = _make_hook_root(tmp_path)
+    base = {"cwd": str(tmp_path), "session_id": "sess-test-normal-001"}
+
+    # PostToolUse 且 resp 解析后为空串（无 tool_name ⇒ 未捕获形态）→ 改写
+    post = dict(base, hook_event_name="PostToolUse")
+    obj_post = _run_hook(mod, post, root)[0]
+    assert obj_post["event"] == "PostToolUse"
+    assert obj_post["resp"] == '{"captured":false}', \
+        "PostToolUse 空 resp 未改写为 captured:false: %r" % obj_post["resp"]
+
+    # 带 tool_name 而 tool_response 为空串 ⇒ resp='""'（无输出语义），
+    # 维持原样不改写——这正是 captured:false 要区分的对照面
+    post_tool = dict(base, hook_event_name="PostToolUse",
+                     tool_name="Bash", tool_response="")
+    obj_tool = _run_hook(mod, post_tool, root)[-1]  # 账本累加，取末行
+    assert obj_tool["resp"] == '""', \
+        "「无输出」形态被误改写: %r" % obj_tool["resp"]
+
+    # 非 PostToolUse（PreToolUse 同形态）空 resp 维持空串
+    pre = dict(base, hook_event_name="PreToolUse")
+    obj_pre = _run_hook(mod, pre, root)[-1]  # 账本累加，取末行
+    assert obj_pre["resp"] == "", "非 PostToolUse 空 resp 被误改写"
+    assert "degraded" not in obj_pre, "带 session 的行不得带降级键"
+
+
+# ---- 用例③：正常带 session 载荷 → session 原样、无 degraded 键 ----
+def test_rt1_normal_session_no_degraded_key(tmp_path):
+    mod = _load_module()
+    root = _make_hook_root(tmp_path)
+    payload = {
+        "hook_event_name": "SessionStart",
+        "cwd": str(tmp_path),
+        "session_id": "sess-test-synthetic-abc",
+    }
+    obj = _run_hook(mod, payload, root)[0]
+    assert obj["session"] == "sess-test-synthetic-abc", \
+        "正常 session 被改写: %r" % obj["session"]
+    assert "degraded" not in obj, "正常行不得携带 degraded 键"
+    for field in FIELDS:
+        assert field in obj
+
+    # 驼峰别名 sessionId 与环境变量回退同样视为在场，不降级
+    payload_camel = dict(payload, sessionId="sess-test-camel-002")
+    del payload_camel["session_id"]
+    obj_camel = _run_hook(mod, payload_camel, root)[-1]  # 账本累加，取末行
+    assert obj_camel["session"] == "sess-test-camel-002"
+    assert "degraded" not in obj_camel
+
+    # 环境变量回退：载荷不带任何 session 字段，由 CLAUDE_SESSION_ID 兜住
+    payload_env = {"hook_event_name": "SessionStart", "cwd": str(tmp_path)}
+    env = {"JTY_AUDIT_ROOT": root, "CLAUDE_SESSION_ID": "sess-test-env-003"}
+    with mock.patch.dict(os.environ, env, clear=True):
+        with mock.patch.object(sys, "stdin",
+                               io.StringIO(json.dumps(payload_env))):
+            with mock.patch.object(sys, "argv", ["audit_logger.py"]):
+                with pytest.raises(SystemExit):
+                    mod.main()
+    ledger = os.path.join(root, ".workflow", "runs", _RT1_BATCH,
+                          "00_hooks_audit.jsonl")
+    with open(ledger, "rb") as f:
+        lines = [x for x in f.read().decode("utf-8").splitlines() if x.strip()]
+    obj_env = json.loads(lines[-1])
+    assert obj_env["session"] == "sess-test-env-003"
+    assert "degraded" not in obj_env
+
+
+# ---- 用例④：变异守卫——合成逻辑回退旧行为必被检出（临时副本形态） ----
+def test_rt1_mutation_guard_synthetic_revert_detected(tmp_path):
+    """常驻变异守卫：把源码合成回落判定行文本回退为旧行为（session 直落、
+    无 degraded 标记），在临时副本上复跑用例①流程，断言旧行为必与①的
+    断言相悖——即用例①的断言集足以把该变异检出为红。真源级回退红绿
+    留痕由 A2 命令另行落盘，两者互证。
+    """
+    mod = _load_module()
+    root = _make_hook_root(tmp_path)
+    cwd_value = os.path.join(str(tmp_path), "proj")
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "cwd": cwd_value,
+        "tool_name": "Bash",
+        "tool_input": {"command": "echo hi"},
+    }
+
+    # 绿侧：现行实现满足①的断言（合成标识 + degraded:true）
+    obj = _run_hook(mod, payload, root)[0]
+    assert obj["session"] == _expected_synthetic(cwd_value, obj["ts"])
+    assert obj["degraded"] is True
+
+    # 红侧：源码文本回退为旧行为后，同一流程结果必与①的断言相悖
+    with open(AUDIT_LOGGER_PATH, encoding="utf-8") as f:
+        src = f.read()
+    assert src.count(_MUTATION_ANCHOR) == 1, \
+        "变异锚点漂移/重复，守卫失效（须同步更新 _MUTATION_ANCHOR）"
+    mutated_src = src.replace(
+        _MUTATION_ANCHOR,
+        "degraded = False  # A2 变异回退：旧行为 session 直落")
+    assert mutated_src != src
+    mut_path = os.path.join(str(tmp_path), "audit_logger_mutated.py")
+    with open(mut_path, "w", encoding="utf-8", newline="") as f:
+        f.write(mutated_src)
+    spec = importlib.util.spec_from_file_location(
+        MODULE_NAME + "_mutated_rt1", mut_path)
+    mut_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mut_mod)
+
+    root2 = _make_hook_root(os.path.join(str(tmp_path), "mutside"))
+    obj_mut = _run_hook(mut_mod, payload, root2)[0]
+    assert not str(obj_mut["session"]).startswith("synthetic:"), \
+        "旧行为未复现（session 仍为合成形态），守卫失去检出能力"
+    assert "degraded" not in obj_mut, \
+        "旧行为未复现（degraded 键仍在），守卫失去检出能力"
