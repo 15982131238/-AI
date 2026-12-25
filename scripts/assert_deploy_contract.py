@@ -24,6 +24,10 @@
     CI-B   ci-image.yml 要点（构建 + Fail-Closed 负向 + 冒烟）与触发器
     FILE   全仓 .yml/.yaml 可 safe_load；.gitleaks.toml 可解析；无 >2048KB 文件；
            git 跟踪清单无 _branch_products/ 路径（FILE-TRACKED-PRODUCTS）
+    PRODUCT-HISTORY  git 全历史提交（git log --all --name-only）中出现过的路径
+           不得含 _branch_products/（任意嵌套层）；非 git 目录 → FAIL 带中文原因
+           （批次 20261225-1841-regtail：堵"提交过又删掉"的历史面，gitleaks 对
+           _branch_products/ 的豁免只覆盖工作区，堵不住历史提交）
 
 退出码：
     0  全部分区通过（并打印 ``RESULT: PASS``）
@@ -45,6 +49,7 @@ from __future__ import annotations
 import argparse
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -152,6 +157,10 @@ RANGE_TOKENS: tuple[str, ...] = (">=", "~=", "<=", ">", "<", "!=")
 #: 若该目录下出现被 git 跟踪（进入索引，含 git add -N）的路径，等于豁免被用于
 #: 掩盖已跟踪内容，必须判违例（批次 20261207-2103-launch-blockers 裁决 J9/J11）。
 TRACKED_PRODUCT_DIR = "_branch_products/"
+
+#: PRODUCT-HISTORY 的合成 canary 泄漏文件名（内容为可判别合成串；严禁任何真实
+#: 密钥或 AWS 文档示例密钥形态 —— 后者被 gitleaks 内置放行清单排除，无判别力）。
+CANARY_PRODUCT_LEAK_NAME = "leak.txt"
 
 #: APP-A 扫描的部署契约文件（相对仓库根）。
 #: 这四个文件是部署机操作员真正会照着准备产物的地方；网关别名的唯一真源
@@ -904,6 +913,58 @@ def check_file(root: Path) -> list[str]:
     return problems
 
 
+def check_product_history(root: Path) -> list[str]:
+    """PRODUCT-HISTORY：git 全历史提交中 `_branch_products/` 路径零出现（Fail-Closed）。
+
+    背景（批次 20261225-1841-regtail，launch-blockers 评审 §probe1 实证）：把文件
+    强制提交进 ``_branch_products/leak.txt`` 后再删除，``git log`` 历史里仍含该路径，
+    而 ``.gitleaks.toml`` 对 ``_branch_products/`` 的豁免会把 gitleaks 放行 ——
+    索引级守卫（FILE-TRACKED-PRODUCTS）只看当下，堵不住"提交过又删掉"的历史面。
+    本分区对 ``git log --all --name-only --pretty=format:`` 收集的**全历史路径清单**
+    做零命中断言：任一路径落于 ``_branch_products/``（任意嵌套层）即 FAIL 并列出。
+
+    Fail-Closed 口径：
+    * 非 git 目录（无 ``.git``）→ 带中文原因 FAIL，不空转通过、不崩溃；
+    * ``git log`` 子进程失败（含空仓无提交）→ 带中文原因 FAIL（无法证明 ≠ 通过）。
+    * 在 worktree 内执行时 cwd 即 worktree 根（共享主仓对象库），
+      ``git log --all`` 覆盖全部分支的完整历史，属合法口径。
+    """
+    problems: list[str] = []
+    git_dir = root / ".git"
+    if not git_dir.exists():
+        return [
+            "PRODUCT-HISTORY：目标目录不是 git 仓库（缺少 .git），"
+            "全历史断言无法执行（Fail-Closed，不空转通过）"
+        ]
+    try:
+        proc = subprocess.run(
+            ["git", "log", "--all", "--name-only", "--pretty=format:"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:  # 无 git 可执行文件等环境问题：不崩溃，按违例收敛
+        return [f"PRODUCT-HISTORY：git 子进程无法执行，全历史断言无法完成（Fail-Closed）: {exc}"]
+    if proc.returncode != 0:
+        return [
+            "PRODUCT-HISTORY：git log --all 执行失败"
+            f"（退出码 {proc.returncode}，无法证明历史干净，Fail-Closed）: "
+            f"{proc.stderr.strip()}"
+        ]
+    seen: set[str] = set()
+    for line in proc.stdout.splitlines():
+        name = line.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        if name.startswith(TRACKED_PRODUCT_DIR) or f"/{TRACKED_PRODUCT_DIR}" in name:
+            problems.append(
+                f"PRODUCT-HISTORY：全历史提交中出现过 _branch_products/ 路径: {name}"
+            )
+    return problems
+
+
 #: 分区注册表（顺序即报告顺序）
 SECTION_CHECKS: tuple[tuple[str, Callable[[Path], list[str]]], ...] = (
     ("DEP-A", check_dep_a),
@@ -919,6 +980,7 @@ SECTION_CHECKS: tuple[tuple[str, Callable[[Path], list[str]]], ...] = (
     ("CI-A", check_ci_a),
     ("CI-B", check_ci_b),
     ("FILE", check_file),
+    ("PRODUCT-HISTORY", check_product_history),
 )
 
 
@@ -1010,6 +1072,7 @@ def _canary_mutations() -> dict[str, Callable[[Path], None]]:
             "  push:",
         ),
         "FILE": _canary_file_violation,
+        "PRODUCT-HISTORY": _canary_product_history_violation,
     }
 
 
@@ -1035,6 +1098,36 @@ def _canary_file_violation(root: Path) -> None:
             )
 
 
+def _canary_product_history_violation(root: Path) -> None:
+    """PRODUCT-HISTORY 分区 canary 合成违规：合成 git 仓提交 `_branch_products/` 路径。
+
+    在系统临时目录的沙箱副本内 ``git init`` 并把 ``_branch_products/leak.txt``
+    （内容为可判别合成串，零真实密钥形态）真实 ``git commit`` 进历史 —— 分区判定
+    基于全历史提交而非工作区现状，故必须走一次真实提交（非仅工作区放置）才能
+    证明"历史泄漏可检出"。施加后先自证样本能命中（见本批日记 B7 记录）再纳入。
+    """
+    products = root / "_branch_products"
+    products.mkdir(parents=True, exist_ok=True)
+    (products / CANARY_PRODUCT_LEAK_NAME).write_text(
+        "synthetic-history-leak-marker（可判别合成串，非任何真实凭据）\n",
+        encoding="utf-8",
+    )
+    for argv in (
+        ["git", "init", "-q"],
+        ["git", "add", "--", "_branch_products/" + CANARY_PRODUCT_LEAK_NAME],
+        [
+            "git", "-c", "user.name=jty-synthetic-canary",
+            "-c", "user.email=synthetic-canary@example.invalid",
+            "commit", "-q", "-m", "synthetic: history leak probe",
+        ],
+    ):
+        proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"canary PRODUCT-HISTORY 无法施加（{' '.join(argv)} 失败）: {proc.stderr.strip()}"
+            )
+
+
 def _append_to_file(path: Path, text: str) -> None:
     with path.open("a", encoding="utf-8") as handle:
         handle.write(text)
@@ -1045,6 +1138,28 @@ def _replace_in_file(path: Path, old: str, new: str) -> None:
     if old not in content:
         raise RuntimeError(f"canary 合成违规无法施加：{path} 中找不到片段 {old!r}")
     path.write_text(content.replace(old, new, 1), encoding="utf-8")
+
+
+def _rmtree_force(path: Path) -> None:
+    """Windows 安全删除：git 在本平台会给 ``.git/objects`` 松散对象文件加**只读**
+    属性，裸 ``shutil.rmtree`` 对只读文件抛 ``PermissionError``（WinError 5）。
+
+    该缺陷此前被隐藏顺序依赖掩盖：FILE 分区（旧注册表最后一项）的 canary 会
+    ``git add`` 写入只读 blob，但循环在 FILE 轮后即结束、``rmtree(work)``
+    不再执行；tempfile 自清理又自带只读重试。PRODUCT-HISTORY 分区（commit 会写
+    更多只读对象）入表后，循环中的 ``rmtree(work)`` 必然踩中。此处失败时逐文件
+    重置写权限位后重试（tempfile.TemporaryDirectory 内置重试的同款语义），
+    顺带消除"FILE 必须是最后一个分区"的顺序依赖。
+    """
+    try:
+        shutil.rmtree(path)
+    except PermissionError:
+        for item in path.rglob("*"):
+            try:
+                item.chmod(stat.S_IWRITE)
+            except OSError:
+                pass
+        shutil.rmtree(path)
 
 
 def run_canary(root: Path) -> int:
@@ -1066,7 +1181,7 @@ def run_canary(root: Path) -> int:
         work = Path(tmp) / "work"
         for name, checker in SECTION_CHECKS:
             if work.exists():
-                shutil.rmtree(work)
+                _rmtree_force(work)
             shutil.copytree(snapshot, work)
             mutate = mutations.get(name)
             if mutate is None:

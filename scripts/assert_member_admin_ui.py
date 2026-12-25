@@ -248,8 +248,10 @@ def iter_source_files(app_dir: Path):
 
 
 def is_test_file(path: Path) -> bool:
-    """测试文件 / 测试夹具：__tests__/ 目录下，或文件名为 *.test.* / *.spec.*。"""
-    return "__tests__" in path.parts or TEST_FILE_NAME_RE.search(path.name) is not None
+    """测试文件 / 测试夹具：文件名为 *.test.* 或 *.spec.*（纯文件名口径，
+    与 assert_smart_query_ui.py / assert_ops_dashboard_ui.py 一致；
+    __tests__/ 目录不再参与豁免判定，其下非测试命名文件属部署面源码）。"""
+    return TEST_FILE_NAME_RE.search(path.name) is not None
 
 
 def iter_deploy_source_files(app_dir: Path):
@@ -906,6 +908,27 @@ def run_canary() -> int:
         print(f"  [{'HIT' if pos_pass else 'MISS'}] {title_code}（P2-5 正向：新格式全称标题 → 必须放行）")
         probe_ok = probe_ok and pos_pass
 
+        # ---- P2-1 is_test_file 口径双向探针：__tests__/ 下非测试命名文件必须不再豁免 ----
+        # 负向：__tests__/notes.ts（非测试命名）含接口路径字面量 → H 分区必须新增检出
+        # （不漏报；修复前该形态因目录豁免漏检）。正向：notes.test.ts（测试命名）同字面量
+        # → 不得产生新增失败项（纯文件名豁免语义保持，不误伤真测试文件）。
+        # 骨架本身已含 H08 命中，故以「写入前后失败项差集」为判据，避免既有命中掩盖探针。
+        probe_tests_dir = canary_root / "apps" / "member-admin-ui" / "src" / "components" / "__tests__"
+        probe_code = "const probe = '/ext-api/v1/admin/members/import-template';\n"
+        probe_before = set(collect_failures(canary_root, git_checks=False))
+        (probe_tests_dir / "notes.ts").write_text(probe_code, encoding="utf-8")
+        probe_after_neg = set(collect_failures(canary_root, git_checks=False))
+        neg_new = {item for item in probe_after_neg - probe_before if "notes.ts" in item}
+        neg_hit = bool(neg_new)
+        print(f"  [{'HIT' if neg_hit else 'MISS'}] MEM-H08-FETCH-PREFIX（P2-1 负向：__tests__/notes.ts 含接口路径 → 必须检出）")
+        probe_ok = probe_ok and neg_hit
+        (probe_tests_dir / "notes.test.ts").write_text(probe_code, encoding="utf-8")
+        probe_after_pos = set(collect_failures(canary_root, git_checks=False))
+        pos_new = probe_after_pos - probe_after_neg
+        pos_pass = not pos_new
+        print(f"  [{'HIT' if pos_pass else 'MISS'}] MEM-H08-FETCH-PREFIX（P2-1 正向：notes.test.ts 测试命名 → 必须放行）")
+        probe_ok = probe_ok and pos_pass
+
         covered = [
             prefix
             for prefix in CANARY_EXPECTED_FINGERPRINTS
@@ -922,7 +945,7 @@ def run_canary() -> int:
             print("\nRESULT: CANARY DETECTED（违规样本被断言正确检出 → 本模式按 C2 语义退出非 0）")
             return 1
         if not probe_ok:
-            print("\nRESULT: CANARY-INEFFECTIVE（P2-5 标题双向探针漏报/误报 = 断言空转，属脚本缺陷）")
+            print("\nRESULT: CANARY-INEFFECTIVE（探针（P2-5 标题 / P2-1 口径）漏报/误报 = 断言空转，属脚本缺陷）")
             return 0
         print("\nRESULT: CANARY-INEFFECTIVE（违规样本未被检出 = 断言空转，属脚本缺陷）")
         return 0

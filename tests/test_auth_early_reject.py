@@ -606,6 +606,24 @@ def _disconnect_receive() -> Callable[[], Any]:
     return _receive
 
 
+def _explode_receive(exc: BaseException) -> Callable[[], Any]:
+    """构造一个「先吐一块数据、下一拍抛出指定异常」的 receive 通道。
+
+    用于让排空进入读取循环后再触发异常（异常从 ``stream.__anext__()`` 的
+    await 点向外传播，与真实断连 / 关闭形态一致）。
+    """
+
+    async def _receive() -> Any:
+        await asyncio.sleep(0)
+        if not _receive.state["raised"]:  # type: ignore[attr-defined]
+            _receive.state["raised"] = True
+            return {"type": "http.request", "body": b"synthetic-chunk", "more_body": True}
+        raise exc
+
+    _receive.state = {"raised": False}  # type: ignore[attr-defined]
+    return _receive
+
+
 def test_drain_stops_at_byte_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     """字节上限生效：读到上限即停止排空（且不影响拒绝结论）。"""
     monkeypatch.setattr(auth, "DRAIN_MAX_BYTES", 1024)
@@ -664,6 +682,34 @@ def test_drain_propagates_cancellation() -> None:
             await task
 
     asyncio.run(_scenario())
+
+
+def test_drain_propagates_generator_exit() -> None:
+    """排空流抛 ``GeneratorExit`` 时必须原样传播（不被吞、不静默收尾）。
+
+    ``GeneratorExit`` 属 ``BaseException`` 族：旧 ``except BaseException`` 形态会
+    把它当普通失败吞掉（本用例在旧形态下必红，是 P2-2 修复的变异判据）。
+    """
+    request = _make_request(_explode_receive(GeneratorExit("synthetic-generator-exit")))
+
+    async def _scenario() -> None:
+        with pytest.raises(GeneratorExit):
+            await auth._drain_request_body(request)
+
+    asyncio.run(_scenario())
+
+
+def test_drain_swallows_plain_exception_from_stream() -> None:
+    """排空流抛普通异常（``ClientDisconnect`` 同族）时被吞掉，函数正常返回。
+
+    排空只是尽力而为：``Exception`` 族照旧吞掉，调用方的拒绝结论不受影响。
+    """
+
+    class _FakeDisconnect(Exception):
+        """合成断连异常（与 ``ClientDisconnect`` 同族的普通 ``Exception``）。"""
+
+    request = _make_request(_explode_receive(_FakeDisconnect("synthetic-disconnect")))
+    asyncio.run(auth._drain_request_body(request))  # 不抛即绿：普通异常被吞、排空正常收尾
 
 
 def test_get_current_identity_propagates_cancellation() -> None:

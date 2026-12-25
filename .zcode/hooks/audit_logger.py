@@ -1,6 +1,22 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""JTY 多智能体机器审计账本（Hooks 自动日记）v3。
+"""JTY 多智能体机器审计账本（Hooks 自动日记）v3.1。
+
+v3.1 变更（2026-12-25，RT-1 hooks 账本覆盖修复；microitems 批
+member_optimization.md 第 21 行修复项 + 本批裁决 J-RT-1/J-RT-2）：
+  根因：microitems 批账本 71/71 行同一 session，子代理/异常载荷场景下
+        session 落 json null、PostToolUse 空 resp 与「未捕获」不可区分。
+  修复两条（既有 8 键 ts/event/tool/session/cwd/batch/detail/resp 恒在
+  不变；仅降级行追加第 9 键，向后兼容 K9 修订口径）：
+    1. session 缺失/空串/None → 回落合成标识
+       synthetic:{batch}:{sha256(cwd) 前 8 hex}:{紧凑 ts}，并在该行
+       追加 "degraded": true——禁止静默丢弃任何事件；正常行绝不携带
+       该键。CLI 直调（无 stdin 载荷）同样触发合成。非字符串真值 id
+       （如数字）视为在场原样保留。
+    2. event==PostToolUse 且 resp 解析后为空串 → 改写 '{"captured":false}'
+       标记「未捕获」；tool_name 在场但 tool_response 为空串时 resp 为
+       '""'（「无输出」语义），维持原样不改写；其余事件空 resp 维持空串。
+  v3 并发加固（O_APPEND/内核锁/单次 os.write）与 fail-safe 契约零改动。
 
 v3 变更（2026-11-29，FA-6 并发追加加固，修复 1B FA-3「账本 1/1822 交错坏行」）：
   根因（1B 终审 final_audit.md §5：第 60 行交错截断碎片）：v2 的 O_EXCL
@@ -49,6 +65,7 @@ v2 变更（2026-11-29，修复「Phase 0 / Phase 1A 账本缺位」根因）：
 """
 
 import datetime
+import hashlib
 import json
 import os
 import sys
@@ -291,17 +308,39 @@ def main() -> None:
             detail = _dumps(payload)
         detail = _truncate(detail)
         resp = _truncate(resp)
+        # RT-1（J-RT-2）：仅 PostToolUse 且 resp 解析后为空串时改写为
+        # {"captured":false} 标记「未捕获」；tool_name 在场但 tool_response
+        # 为空串时 resp 序列化为 '""'（「无输出」语义），维持原样不改写；
+        # 其余事件空 resp 维持空串。
+        if event == "PostToolUse" and resp == "":
+            resp = '{"captured":false}'
 
+        cwd = payload.get("cwd") or os.getcwd()
         session = (
             payload.get("session_id")
             or payload.get("sessionId")
             or os.environ.get("CLAUDE_SESSION_ID", "")
             or os.environ.get("MINIMAX_SESSION_ID", "")
         )
-        cwd = payload.get("cwd") or os.getcwd()
+        # RT-1（member_opt 第 21 行修复项，J-RT-1）：session 缺失/空串/None
+        # 一律不落 json null——回落合成标识
+        # synthetic:{batch}:{sha256(cwd) 前 8 hex}:{紧凑 ts}，并在该行追加
+        # 第 9 键 degraded:true，禁止静默丢弃任何事件；正常行绝不携带该键。
+        # 仅空白字符的字符串视同空串（更严一侧）；非字符串真值 id（如数字）
+        # 视为在场，原样保留不降级。紧凑 ts 与行 ts 字段同源（去除 - : .
+        # 分隔符的字母数字形态），保证同行可互推导对账。
+        # 判定行保持单行形态：tests 用例④变异守卫以此行文本为精确锚点
+        session_blank = isinstance(session, str) and not session.strip()
+        degraded = session is None or session_blank
+        ts = datetime.datetime.now().isoformat(timespec="milliseconds")
+        if degraded:
+            digest8 = hashlib.sha256(
+                str(cwd).encode("utf-8", "replace")).hexdigest()[:8]
+            compact_ts = ts.replace("-", "").replace(":", "").replace(".", "")
+            session = "synthetic:%s:%s:%s" % (batch, digest8, compact_ts)
 
         record = {
-            "ts": datetime.datetime.now().isoformat(timespec="milliseconds"),
+            "ts": ts,
             "event": event,
             "tool": tool,
             "session": session,
@@ -310,6 +349,9 @@ def main() -> None:
             "detail": detail,
             "resp": resp,
         }
+        if degraded:
+            # 仅降级行追加第 9 键（J-RT-1：既有 8 键恒在不变）
+            record["degraded"] = True
 
         run_dir = os.path.join(root, ".workflow", "runs", batch)
         os.makedirs(run_dir, exist_ok=True)

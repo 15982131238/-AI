@@ -377,18 +377,23 @@ def test_user_facing_scan_files_exemptions() -> None:
 
 
 def test_font_floor_scan_files_excludes_tests() -> None:
-    """字号下限扫描集合：全部源码文件，但不含测试文件与构建产物目录。"""
+    """字号下限扫描集合：全部源码文件，但不含测试文件与构建产物目录。
+
+    P2-1 口径统一后 is_test_file 为纯文件名判定：__tests__/ 下非测试命名的
+    bannedTerms.ts 不再豁免，进入扫描集合（其内容无字号写法，不产生违规）。
+    """
     with tempfile.TemporaryDirectory(prefix="opsui-scan-test-") as tmp:
         ops = _make_ops_tree(Path(tmp))
         scanned = {p.relative_to(ops).as_posix() for p in MODULE.font_floor_scan_files(ops)}
     assert scanned == {
         "src/lib/api.ts", "src/lib/types.ts", "src/lib/view.ts", "src/components/A.tsx",
         "src/theme/tokens.ts", "src/index.css", "vite.config.ts", "package.json",
+        "src/lib/__tests__/bannedTerms.ts",
     }
 
 
 def test_is_test_file_shapes() -> None:
-    assert MODULE.is_test_file(Path("a/__tests__/bannedTerms.ts"))
+    assert not MODULE.is_test_file(Path("a/__tests__/bannedTerms.ts"))
     assert MODULE.is_test_file(Path("a/view.test.ts"))
     assert MODULE.is_test_file(Path("a/render.test.tsx"))
     assert MODULE.is_test_file(Path("a/foo.spec.ts"))

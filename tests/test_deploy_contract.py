@@ -52,7 +52,7 @@ contract = _load_module()
 # ---------------------------------------------------------------------------
 # 工具
 # ---------------------------------------------------------------------------
-def _fixture_copy(tmp_path: Path) -> Path:
+def _fixture_copy(tmp_path: Path, *, git_init: bool = False) -> Path:
     """把合成合法仓复制到临时目录（每个用例独立副本，互不影响）。
 
     原夹具 ``synthetic_deploy_valid_repo`` 形成于网关服务接入之前，不含 ``jty-gateway``，
@@ -60,6 +60,11 @@ def _fixture_copy(tmp_path: Path) -> Path:
     * 追加 ``synthetic_gateway/synthetic_compose_gateway.yml`` 的网关服务定义；
     * 追加 ``synthetic_gateway/synthetic_env_gateway.txt`` 的环境变量键；
     * 删除 ``jty-extensions`` 的 ``profiles`` 行（契约 K1：默认启动）。
+
+    ``git_init=True`` 时把副本初始化为带一个 ``--allow-empty`` 提交的最小 git 仓：
+    PRODUCT-HISTORY 分区（批次 20261225-1841-regtail）对 git 全历史做断言，非 git
+    目录按 Fail-Closed 判 FAIL，且空仓的 ``git log --all`` 以退出码 128 失败同样判
+    FAIL —— 故需要"git 仓正例"的用例（全分区零违例、本分区自身的正例）必须带此开关。
     """
     target = tmp_path / "repo"
     shutil.copytree(FIXTURE_REPO, target)
@@ -75,7 +80,27 @@ def _fixture_copy(tmp_path: Path) -> Path:
         _read(env_file) + _read(GATEWAY_FIXTURE_DIR / "synthetic_env_gateway.txt"),
         encoding="utf-8",
     )
+    if git_init:
+        _git_init_repo(target)
     return target
+
+
+def _git_init_repo(repo: Path) -> None:
+    """把副本初始化为最小 git 仓（身份经 ``-c`` 内联注入，不依赖全局 git 配置）。"""
+    _git_run(repo, ["init", "-q"])
+    _git_run(
+        repo,
+        [
+            "-c", "user.name=jty-synthetic", "-c", "user.email=synthetic@example.invalid",
+            "commit", "--allow-empty", "-q", "-m", "synthetic init",
+        ],
+    )
+
+
+def _git_run(repo: Path, args: list[str]) -> None:
+    """在副本仓内真实执行一条 git 子命令（沙箱副本内，与本仓索引无关）。"""
+    proc = subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True)
+    assert proc.returncode == 0, f"git {' '.join(args)} 失败: {proc.stderr}"
 
 
 def _read(path: Path) -> str:
@@ -134,7 +159,9 @@ class TestSyntheticPositive:
     """合成合法仓在每个分区都必须通过 —— 证明断言不误报。"""
 
     def test_all_sections_pass_on_synthetic_valid_repo(self, tmp_path: Path) -> None:
-        repo = _fixture_copy(tmp_path)
+        """全分区零违例正例。PRODUCT-HISTORY 加入后副本须为带提交的 git 仓
+        （该分区对非 git 目录 Fail-Closed FAIL），故此处 ``git_init=True``。"""
+        repo = _fixture_copy(tmp_path, git_init=True)
         failures: list[str] = []
         for name, checker in contract.SECTION_CHECKS:
             problems = checker(repo)
@@ -155,12 +182,14 @@ class TestSyntheticPositive:
 
     def test_expected_sections_all_registered(self) -> None:
         """契约 K13 的 11 个分区 + 批次 20261210-2100-deploy-smoke 契约 K1 的 CMP-C
-        + 本批（20261210-2100-deploy-smoke · 代码评审 P1-1）新增的 APP-A 必须齐备。"""
+        + 本批（20261210-2100-deploy-smoke · 代码评审 P1-1）新增的 APP-A
+        + 批次 20261225-1841-regtail 新增的 PRODUCT-HISTORY 必须齐备。"""
         expected = {
             "DEP-A", "IMG-A", "IMG-B", "IMG-C",
             "CMP-A", "CMP-B", "CMP-C", "ENV-A", "ENV-B",
             "APP-A",
             "CI-A", "CI-B", "FILE",
+            "PRODUCT-HISTORY",
         }
         actual = {name for name, _ in contract.SECTION_CHECKS}
         assert actual == expected, f"分区集合不符：缺少 {expected - actual}，多出 {actual - expected}"
@@ -470,6 +499,72 @@ class TestSyntheticNegative:
         subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
         subprocess.run(["git", "add", "--", "deploy/.env.example"], cwd=str(repo), check=True)
         assert _checker("FILE")(repo) == []
+
+
+# ---------------------------------------------------------------------------
+# PRODUCT-HISTORY（批次 20261225-1841-regtail）：git 全历史 `_branch_products/` 零出现
+# ---------------------------------------------------------------------------
+class TestProductHistory:
+    """全历史提交面守卫：堵"提交过又删掉"的 `_branch_products/` 历史路径
+    （gitleaks 豁免只覆盖工作区，索引级 FILE-TRACKED-PRODUCTS 只看当下）。"""
+
+    def test_clean_history_passes(self, tmp_path: Path) -> None:
+        """正例：带干净提交历史的 git 副本 → 零违例（守卫不误报）。"""
+        repo = _fixture_copy(tmp_path, git_init=True)
+        assert _checker("PRODUCT-HISTORY")(repo) == []
+
+    def test_detects_committed_then_deleted_products_path(self, tmp_path: Path) -> None:
+        """反例（probe1 场景）：提交进 `_branch_products/` 后再删除提交——
+        历史面仍必须被检出（工作区已无该文件也不能放行）。"""
+        repo = _fixture_copy(tmp_path, git_init=True)
+        leak = repo / "_branch_products" / "synthetic_leak.txt"
+        leak.parent.mkdir(parents=True, exist_ok=True)
+        leak.write_text("synthetic-history-leak-marker\n", encoding="utf-8")
+        _git_run(repo, ["add", "--", "_branch_products/synthetic_leak.txt"])
+        _git_run(repo, [
+            "-c", "user.name=jty-synthetic", "-c", "user.email=synthetic@example.invalid",
+            "commit", "-q", "-m", "synthetic leak",
+        ])
+        _git_run(repo, ["rm", "-q", "--", "_branch_products/synthetic_leak.txt"])
+        _git_run(repo, [
+            "-c", "user.name=jty-synthetic", "-c", "user.email=synthetic@example.invalid",
+            "commit", "-q", "-m", "synthetic cleanup",
+        ])
+        items = _checker("PRODUCT-HISTORY")(repo)
+        assert items, "提交过又删除的 _branch_products/ 路径必须被检出（守卫空转）"
+        assert any(
+            "PRODUCT-HISTORY" in item and "_branch_products/synthetic_leak.txt" in item
+            for item in items
+        ), items
+
+    def test_detects_nested_products_path_in_history(self, tmp_path: Path) -> None:
+        """反例（嵌套形态）：`deploy/nested/_branch_products/` 深层路径同样必须被检出。"""
+        repo = _fixture_copy(tmp_path, git_init=True)
+        deep = repo / "deploy" / "nested" / "_branch_products" / "synthetic_leak.txt"
+        deep.parent.mkdir(parents=True)
+        deep.write_text("synthetic\n", encoding="utf-8")
+        _git_run(repo, ["add", "-A"])
+        _git_run(repo, [
+            "-c", "user.name=jty-synthetic", "-c", "user.email=synthetic@example.invalid",
+            "commit", "-q", "-m", "synthetic nested leak",
+        ])
+        items = _checker("PRODUCT-HISTORY")(repo)
+        assert any(
+            "PRODUCT-HISTORY" in item and "deploy/nested/_branch_products" in item
+            for item in items
+        ), items
+
+    def test_non_git_dir_fails_closed_with_chinese_reason(self, tmp_path: Path) -> None:
+        """非 git 副本（无 .git）→ FAIL 且带中文原因，不空转通过、不崩溃。"""
+        repo = _fixture_copy(tmp_path)  # 默认不 git 化
+        items = _checker("PRODUCT-HISTORY")(repo)
+        assert items, "非 git 目录必须 FAIL（Fail-Closed）"
+        assert any("PRODUCT-HISTORY" in item and "git" in item for item in items), items
+
+    def test_canary_mutation_registered_for_product_history(self) -> None:
+        """canary 注册表必须含 PRODUCT-HISTORY（缺注册 = canary 会 MISS → 退出 2）。"""
+        registered = set(contract._canary_mutations())
+        assert "PRODUCT-HISTORY" in registered
 
 
 # ---------------------------------------------------------------------------

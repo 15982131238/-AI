@@ -38,6 +38,20 @@ describe('拦截原因技术前缀码剥离（stripViolationCode）', () => {
     expect(stripViolationCode('unknown_code: 不是技术前缀码')).toBe('unknown_code: 不是技术前缀码');
     expect(stripViolationCode('')).toBe('');
   });
+
+  it('行首前缀剥离优先：消息内含全角冒号标识符时前缀码不漏显（评审 §7.3 可达输入）', () => {
+    expect(stripViolationCode('E_UNAUTHORIZED_TABLE: 访问未授权数据表/视图: tbl：x')).toBe(
+      '访问未授权数据表/视图: tbl：x',
+    );
+  });
+
+  it('混合形态：前缀剥离后保留消息内其余冒号原文', () => {
+    expect(stripViolationCode('E_CODE: 文本: 内含：全角')).toBe('文本: 内含：全角');
+  });
+
+  it('非 E_ 前缀形态走回退逻辑原样保留（回退路径可达）', () => {
+    expect(stripViolationCode('数据源: 不是技术前缀码形态')).toBe('数据源: 不是技术前缀码形态');
+  });
 });
 
 describe('线格式映射（mapValidateResponse）', () => {

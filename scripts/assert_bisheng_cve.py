@@ -28,13 +28,14 @@ require_business_action(action="use")``、``/report/callback`` 的
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 # ---------------------------------------------------------------------------
 # 退出码常量（派单契约固定语义）
@@ -88,20 +89,37 @@ SAFE_DEFAULT_RES: tuple[re.Pattern[str], ...] = (
 )
 UNSAFE_STRING_DEFAULT_RE = re.compile(r"""['"][^'"]+['"]""")
 
-# CVE-2026-111363：服务层归属 / 授权校验形态（显式认可清单）。
+# CVE-2026-111363：服务层归属 / 授权校验形态（显式认可清单，**AST 语法树级**）。
 # 入口仅"认证"（登录）不等于"授权"（归属）；IDOR 防护必须落在对
-# file_id/knowledge 归属或权限的显式校验上。
-OWNERSHIP_PATTERN_RES: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bpermission_service\b"),
-    re.compile(r"\bensure_\w+"),
-    re.compile(r"\bcheck_user_is_(?:admin|group_admin)\b"),
-    re.compile(r"\bcan_edit\b"),
-    re.compile(r"\brequire_business_action\b"),
-    re.compile(r"\b\w*_with_auth\b"),
-    re.compile(r"\b_load_\w*permission\w*\b"),
-    re.compile(r"\bcheck_\w*auth\w*\b"),
-    re.compile(r"login_user\.user_id\s*=="),
+# file_id/knowledge 归属或权限的**真实调用 / 真实比较节点**上。
+# （批次 20261225-1841-regtail：C2 由文本级正则升级为 ast 模块语法树级判定 ——
+# 旧文本级窗口匹配会把注释 / docstring 里的形态字样误当证据（launch-blockers
+# 变异 V3-2 实证「仅删鉴权语句、留注释仍 PASS」），AST 化后注释与 docstring
+# 在 ast.parse 阶段即被丢弃，不再产生证据。）
+#: 被调名的**精确名**认可形态（Call.func 为 Name / Attribute.attr 时逐字比对）
+OWNERSHIP_CALLEE_EXACT_NAMES: frozenset[str] = frozenset(
+    {"require_business_action", "can_edit", "check_user_is_admin", "check_user_is_group_admin"}
 )
+#: 被调名的**精确名**认可形态（permission_service 前缀：属性链上任一级标识符）
+OWNERSHIP_CHAIN_PREFIX = "permission_service"
+
+
+def ownership_callee_matched(name: str) -> bool:
+    """被调名是否命中 AST 认可形态集（原文本级 OWNERSHIP_PATTERN_RES 的等价符号化）。
+
+    认可形态（与派单契约逐字对应）：
+      require_business_action / can_edit / check_user_is_admin|group_admin（精确名）、
+      *_with_auth（后缀）、ensure_*（前缀）、check_*auth*（check 开头且含 auth）、
+      _load_*permission*（_load_ 开头且含 permission）。
+    """
+    if name in OWNERSHIP_CALLEE_EXACT_NAMES:
+        return True
+    return (
+        name.endswith("_with_auth")
+        or name.startswith("ensure_")
+        or (name.startswith("check_") and "auth" in name)
+        or (name.startswith("_load_") and "permission" in name)
+    )
 
 # 源码扫描忽略目录（只读检索 file_bbox 引用时使用）
 SKIP_DIR_NAMES = {
@@ -441,17 +459,110 @@ def make_endpoint_check(
     return _check
 
 
-def check_service_ownership(source_dir: Path) -> CheckResult:
-    """111363-C2：服务层 get_file_bbox 具备归属 / 授权校验。
+def _dotted_chain(node: ast.expr) -> list[str]:
+    """收集 ``Call.func`` 上的标识符链（Attribute.attr 与 Name.id，自叶向根）。
 
-    诚实纪律：若函数体（或其调用的服务内助手）中检索不到任何认可形态，
-    如实输出"无法静态证明"并给出已检索位置与认可形态清单，绝不放宽。
+    例：``cls.permission_service.ensure_x(...)`` → ``["ensure_x", "permission_service", "cls"]``；
+    ``require_business_action(...)`` → ``["require_business_action"]``。
+    """
+    parts: list[str] = []
+    cur: ast.expr = node
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+    return parts
+
+
+def _call_matches_ownership(call: ast.Call) -> bool:
+    """判定一个 ast.Call 是否命中归属/授权认可形态。
+
+    被调名取 ``func`` 为 ``ast.Name`` 时的 ``id``、或 ``ast.Attribute`` 时的属性名；
+    另认 ``permission_service`` 前缀：属性链上任一级标识符为 ``permission_service``。
+    """
+    chain = _dotted_chain(call.func)
+    if not chain:
+        return False
+    if ownership_callee_matched(chain[0]):
+        return True
+    return OWNERSHIP_CHAIN_PREFIX in chain
+
+
+def _is_login_user_userid(node: ast.expr) -> bool:
+    """是否 ``login_user.user_id`` 属性形态（== 比较任一侧均认可）。"""
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "user_id"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "login_user"
+    )
+
+
+def _iter_function_body_nodes(func_node: ast.AST) -> Iterator[ast.AST]:
+    """遍历函数「体」内的全部 AST 节点（含签名默认值/注解；**排除装饰器链**）。
+
+    与原文本级窗口语义对齐（旧窗口从 ``def`` 行起，不含装饰器行）；函数体内的
+    嵌套定义（内部 def / lambda）一并覆盖（服务内助手调用形态）。
+    """
+    for stmt in getattr(func_node, "body", []):
+        yield from ast.walk(stmt)
+    args_node = getattr(func_node, "args", None)
+    if args_node is not None:
+        yield from ast.walk(args_node)
+
+
+def find_function_defs(tree: ast.AST, name: str) -> list[ast.AST]:
+    """定位模块树中全部同名 ``def``/``async def`` 函数节点（含类方法）。"""
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name
+    ]
+
+
+def collect_ownership_evidence(
+    func_node: ast.AST, lines: list[str], rel: str
+) -> list[Evidence]:
+    """在单个函数定义体内收集归属/授权形态证据（AST 节点级，注释不再产生证据）。
+
+    命中两类节点：①``ast.Call``（被调名/属性链命中认可形态集）；
+    ②``ast.Compare``（任一比较侧为 ``login_user.user_id`` 形态）。
+    证据行号取节点起始行，同一行去重。
+    """
+    evidence: list[Evidence] = []
+    seen_lines: set[int] = set()
+    for node in _iter_function_body_nodes(func_node):
+        hit = False
+        if isinstance(node, ast.Call):
+            hit = _call_matches_ownership(node)
+        elif isinstance(node, ast.Compare):
+            operands = [node.left, *node.comparators]
+            hit = any(_is_login_user_userid(op) for op in operands)
+        if hit and node.lineno not in seen_lines:
+            seen_lines.add(node.lineno)
+            evidence.append(Evidence(rel, node.lineno, lines[node.lineno - 1]))
+    return evidence
+
+
+def check_service_ownership(source_dir: Path) -> CheckResult:
+    """111363-C2：服务层 get_file_bbox 具备归属 / 授权校验（**AST 语法树级判定**）。
+
+    ``ast.parse`` 目标文件后定位 ``def get_file_bbox``（FunctionDef /
+    AsyncFunctionDef）节点，在函数体内检索 ``ast.Call``（被调名命中认可形态集）与
+    ``login_user.user_id ==`` 比较节点；注释与 docstring 在解析阶段即被丢弃，
+    **不再产生证据**（launch-blockers 变异 V3-2 防回归）。
+
+    诚实纪律：若函数体内检索不到任何认可形态的真实节点，如实输出"无法静态证明"
+    并给出已检索位置与认可形态清单，绝不放宽。边界口径：同名定义出现多个时
+    **全部逐一判定**，任一定义体无命中即判 FAIL（Fail-Closed，较旧文本级
+    "只看第一处"加严）。
     """
     rel = "knowledge/domain/services/knowledge_service.py"
     result = CheckResult(
         cve="CVE-2026-111363",
         check_id="111363-C2",
-        description="服务层 get_file_bbox 函数体具备归属/授权校验（permission_service / ensure_* / can_edit / *_with_auth 等认可形态之一）",
+        description="服务层 get_file_bbox 函数体具备归属/授权校验（AST 级：真实调用节点命中 permission_service / ensure_* / can_edit / *_with_auth 等认可形态之一，或存在 login_user.user_id == 比较；注释/docstring 不作证据）",
         passed=False,
     )
     path = source_dir / rel
@@ -460,28 +571,44 @@ def check_service_ownership(source_dir: Path) -> CheckResult:
         result.missing_patterns.append(f"目标文件不存在: {rel}")
         return result
     lines = read_lines(path)
-    def_re = re.compile(r"^(\s*)def\s+get_file_bbox\s*\(")
-    window = extract_function_window(lines, def_re)
-    if window is None:
+    try:
+        tree = ast.parse("\n".join(lines) + "\n", filename=str(path))
+    except SyntaxError as exc:
+        result.searched_locations.append(f"{rel} 全文（ast.parse 失败）")
+        result.missing_patterns.append(f"目标文件无法按 Python 语法解析，无法静态证明: {exc}")
+        return result
+    func_nodes = find_function_defs(tree, "get_file_bbox")
+    if not func_nodes:
         result.searched_locations.append(f"{rel} 全文（未找到 def get_file_bbox）")
         result.missing_patterns.append("未找到 def get_file_bbox 定义")
         return result
-    result.searched_locations.append(f"{rel}:def get_file_bbox (L{window[0]}-{window[1]})")
-    patterns = [(p.pattern, p) for p in OWNERSHIP_PATTERN_RES]
-    evidence, missing = window_evidence(
-        "get_file_bbox 函数体", lines, window, patterns, [], rel
-    )
-    # 认可形态为"或"关系：任一命中即通过（证据取全部命中形态）
+    evidence: list[Evidence] = []
+    seen_keys: set[tuple[str, int]] = set()
+    per_def_evidence: list[list[Evidence]] = []
+    for func_node in func_nodes:
+        result.searched_locations.append(
+            f"{rel}:def get_file_bbox (L{func_node.lineno}-{func_node.end_lineno})"
+        )
+        def_ev = collect_ownership_evidence(func_node, lines, rel)
+        per_def_evidence.append(def_ev)
+        for ev in def_ev:
+            key = (ev.file_rel, ev.line_no)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                evidence.append(ev)
+    # 认可形态为"或"关系：任一命中即通过；但多个同名定义时任一裸定义即 FAIL
+    # （全部定义都有证据才通过 —— Fail-Closed）
+    all_defs_covered = all(per_def_evidence)
     result.evidence = evidence
-    result.missing_patterns = [] if evidence else [
-        "无法静态证明：函数体内未命中任何归属/授权校验认可形态 "
-        "(permission_service / ensure_* / check_user_is_admin|group_admin / can_edit / "
+    result.missing_patterns = [] if (evidence and all_defs_covered) else [
+        "无法静态证明：函数体内未命中任何归属/授权校验认可形态的真实调用/比较节点 "
+        "(permission_service.* / ensure_* / check_user_is_admin|group_admin / can_edit / "
         "require_business_action / *_with_auth / _load_*permission* / check_*auth* / "
         "login_user.user_id ==)"
     ]
     # 补充检索：全树 file_bbox 引用点（证明检索完备性，只读）
     result.searched_locations.extend(scan_file_bbox_references(source_dir))
-    result.passed = bool(evidence)
+    result.passed = bool(evidence) and all_defs_covered
     return result
 
 

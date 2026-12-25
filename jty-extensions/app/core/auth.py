@@ -164,12 +164,16 @@ async def _drain_request_body(request: Request | None) -> None:
     - **字节上限** :data:`DRAIN_MAX_BYTES`：累计读到的字节数到上限即停止；
     - **超时上限** :data:`DRAIN_TIMEOUT_SECONDS`：用剩余时间做每次读取的超时，
       到点即停止；
-    - **任何失败都吞掉**：断连（``ClientDisconnect`` / ``http.disconnect``）、超时、
-      超限、以及其它任何异常，一律不影响调用方——排空只是尽力而为，调用方照常
-      抛原异常（Fail-Closed）；
-    - **取消不吞**：``asyncio.CancelledError``（任务被取消，例如服务关闭或上层
-      取消请求任务）必须**原样向外传播**——排空立即停止，调用方看到的是取消，
+    - **任何普通异常都吞掉**：断连（``ClientDisconnect`` / ``http.disconnect``）、
+      超时、超限、以及其它 ``Exception`` 族异常，一律不影响调用方——排空只是
+      尽力而为，调用方照常抛原异常（Fail-Closed）；
+    - **BaseException 族不吞**：``asyncio.CancelledError``（Python 3.8+ 起归入
+      ``BaseException``）由读取路径上的显式 ``raise`` 守卫原样传播——任务被取消
+      （例如服务关闭或上层取消请求任务）时排空立即停止，调用方看到的是取消，
       而不是被替换掉的拒绝结论（吞掉取消会让「任务已取消」这一事实丢失）；
+      ``GeneratorExit`` / ``SystemExit`` / ``KeyboardInterrupt`` 等
+      ``BaseException`` 族同样**原样向外传播**，不再被吞（只吞普通异常族，
+      与「排空只是尽力而为」语义兼容）；
     - **不遗留挂起的 receive**：无论何种退出路径都关闭异步生成器。
 
     :param request: 当前请求；``None``（无请求上下文，例如被直接当普通函数调用）
@@ -197,8 +201,11 @@ async def _drain_request_body(request: Request | None) -> None:
             except asyncio.CancelledError:
                 # 取消必须原样传播（既不吞掉，也不转成拒绝结论）
                 raise
-            except BaseException:
-                # 断连 / 超时 / 其它异常：一律吞掉（排空只是尽力而为）
+            except Exception:
+                # 断连 / 超时 / 其它普通异常：一律吞掉（排空只是尽力而为）。
+                # BaseException 族（GeneratorExit / SystemExit / KeyboardInterrupt）
+                # 不再被吞，原样向外传播；CancelledError 虽在 3.8+ 属 BaseException，
+                # 但已由上方显式 raise 守卫先行原样传播，不会落到这里。
                 break
             total += len(chunk)
             if total >= DRAIN_MAX_BYTES:
@@ -209,7 +216,10 @@ async def _drain_request_body(request: Request | None) -> None:
         except asyncio.CancelledError:
             # 关闭生成器时再次收到取消：同样原样传播
             raise
-        except BaseException:
+        except Exception:
+            # 关闭生成器的普通失败吞掉（排空只是尽力而为）；BaseException 族
+            # （含 GeneratorExit / SystemExit / KeyboardInterrupt）不再被吞，
+            # 原样向外传播。
             pass
 
 
