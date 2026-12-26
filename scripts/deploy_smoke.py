@@ -99,7 +99,7 @@ SKILL_PROBE_PREFIXES: tuple[str, ...] = ("/", "/workspace/")
 SKILL_BLOCK_MARKER = "40301"
 
 #: S2 系列成员接口探针路径（verify-1 打回项修复：**两段结构**）——
-#: 路由 = ROUTER_PREFIX ``/v1/admin/members``（routers/admin_members.py:139）
+#: 路由 = ROUTER_PREFIX ``/v1/admin/members``（routers/admin_members.py 的 ROUTER_PREFIX 常量）
 #: + 端点装饰器 ``/members``（``@router.get("/members")``），
 #: 经网关 ``/ext-api/`` 剥前缀后即为下值；URL 与输出文案同源本常量，禁止拆散。
 MEMBERS_PROBE_PATH = "/ext-api/v1/admin/members/members"

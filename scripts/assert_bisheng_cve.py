@@ -105,7 +105,7 @@ OWNERSHIP_CHAIN_PREFIX = "permission_service"
 
 
 def ownership_callee_matched(name: str) -> bool:
-    """被调名是否命中 AST 认可形态集（原文本级 OWNERSHIP_PATTERN_RES 的等价符号化）。
+    """被调名是否命中 AST 认可形态集（原文本级窗口正则的等价符号化）。
 
     认可形态（与派单契约逐字对应）：
       require_business_action / can_edit / check_user_is_admin|group_admin（精确名）、
